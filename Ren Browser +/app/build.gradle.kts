@@ -14,8 +14,8 @@ android {
         applicationId = "com.tkno.ren"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.0.4-beta"
+        versionCode = 5
+        versionName = "0.1.0-beta"
         buildConfigField("boolean", "HAS_TOR", "true")
         buildConfigField("String", "EDITION_NAME", "\"tor\"")
         ndk {
@@ -23,7 +23,7 @@ android {
         }
     }
     base {
-        archivesName.set("ren-browser-v0.0.4-beta-tor")
+        archivesName.set("ren-browser-v0.1.0-beta-tor")
     }
     buildTypes {
         release {

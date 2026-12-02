@@ -29,7 +29,7 @@
     <string name="scripts_addons">البرمجيات النصية</string>
     <string name="scripts_addons_desc">نصوص المستخدم المخصصة (.user.js)</string>
     <string name="about">حول</string>
-    <string name="about_desc">متصفح Ren الإصدار 0.0.4-beta</string>
+    <string name="about_desc">متصفح Ren الإصدار 0.1.0-beta</string>
     <string name="whats_new">ما الجديد</string>
     <string name="close">إغلاق</string>
     <string name="back">رجوع</string>

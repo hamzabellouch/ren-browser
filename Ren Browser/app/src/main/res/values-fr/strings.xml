@@ -29,7 +29,7 @@
     <string name="scripts_addons">Scripts</string>
     <string name="scripts_addons_desc">Custom user scripts (.user.js)</string>
     <string name="about">À propos</string>
-    <string name="about_desc">Ren Browser version 0.0.4-beta</string>
+    <string name="about_desc">Ren Browser version 0.1.0-beta</string>
     <string name="whats_new">What\'s new</string>
     <string name="close">Fermer</string>
     <string name="back">Retour</string>
