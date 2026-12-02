@@ -1,9 +1,9 @@
 # Ren Browser
 
-<h3 align="center"> Modern, Privacy-First Android Web Browser with Built-in Tor, AdBlock, Anti-Fingerprinting & Sandbox Isolation.</h3>
+<h3 align="center"> Modern, Privacy-First Android Web Browser — Available in Standard & Plus (Built-in Tor) Editions.</h3>
 
 <p align="center">
-Fast, lightweight, and privacy-focused Android browser built with Kotlin and Jetpack Compose.
+Fast, lightweight, and privacy-focused Android browser built with Kotlin and Jetpack Compose, featuring AdBlock, Anti-Fingerprinting, Sandbox Isolation, and optional Built-in Tor.
 </p>
 
 <img width="2752" height="1536" alt="Ren" src="https://github.com/user-attachments/assets/98bc9617-ce6a-4d74-b95f-1322b4f11df0" />
@@ -14,9 +14,18 @@ Fast, lightweight, and privacy-focused Android browser built with Kotlin and Jet
 
 **Ren Browser** is a modern, high-performance, and privacy-first web browser built from the ground up for Android. Designed for users who prioritize digital autonomy and data security, Ren Browser provides comprehensive browsing privacy without compromising speed, usability, or aesthetics.
 
-Unlike traditional browsers laden with telemetry SDKs, ad trackers, and background sync services, Ren Browser operates with a **Zero-Tracking, Privacy-by-Default** philosophy. Everything is executed locally on-device with robust security controls, including native Tor onion routing, Cloudflare 1.1.1.1 / WARP DoH, advanced cosmetic & network ad blocking, bookmarks & session persistence, WebRTC protection, anti-fingerprinting, and custom sandboxing.
+Unlike traditional browsers laden with telemetry SDKs, ad trackers, and background sync services, Ren Browser operates with a **Zero-Tracking, Privacy-by-Default** philosophy. Everything is executed locally on-device with robust security controls, including advanced cosmetic & network ad blocking, bookmarks & session persistence, WebRTC protection, anti-fingerprinting, custom sandboxing, and native Tor onion routing in the **Plus** edition.
 
 Built following **Modern Android Development (MAD)** best practices using Kotlin and Jetpack Compose with Material Design 3 and Dynamic Color support.
+
+### 📦 Editions
+
+This repository contains two separate editions so users and developers can choose the build that fits their needs:
+
+| Edition | Folder | Description |
+| :--- | :--- | :--- |
+| **Ren Browser** | `Ren Browser/` | Lightweight, fast privacy browser with AdBlock, Anti-Fingerprinting, Sandbox Isolation, and zero Tor binary overhead. |
+| **Ren Browser Plus** | `Ren Browser +/` | Full privacy suite including everything in Standard **plus** the built-in `ren-tor` module for native Tor onion routing, bridges (`obfs4`, `Snowflake`, `Meek`), and `.onion` browsing. |
 
 
 ## 📸 Screenshots
@@ -47,8 +56,7 @@ Built following **Modern Android Development (MAD)** best practices using Kotlin
 
 | Feature | Component / Engine | Privacy & Performance | Description |
 | :--- | :--- | :--- | :--- |
-| **RenTor Onion Engine** | `RenTorEngine` & `RenTorManager` | **Anonymity & Censorship Bypass** | Full Tor onion routing with custom bridge support (obfs4, Snowflake, Meek), circuit isolation, and native `.onion` browsing. |
-| **Cloudflare WARP & DoH** | `CloudflareEngine` & `WarpManager` | **Encrypted DNS & Tunneling** | Integrated 1.1.1.1 DNS-over-HTTPS resolution and WARP fast encrypted routing mode. |
+| **RenTor Onion Engine** *(Plus only)* | `RenTorEngine`, `RenTorManager`, `TorEngine` & `TorManager` | **Anonymity & Censorship Bypass** | Built-in Tor onion routing in **Ren Browser Plus** (`ren-tor`) with custom bridge support (obfs4, Snowflake, Meek), circuit isolation, and native `.onion` browsing. |
 | **Advanced AdBlock** | `AdBlockManager` | **High Efficiency** | Blocks trackers, malicious domains, and ads at the network level, with CSS cosmetic element hiding. |
 | **Bookmarks & Favorites** | `BookmarkManager` | **100% Local Storage** | Organize, search, export, and manage bookmarks seamlessly via bottom sheets and views. |
 | **Session & Tab Recovery** | `TabSessionManager` | **State Persistence** | Automatic tab session state saving and restoration across device reboots and app launches. |
@@ -60,7 +68,7 @@ Built following **Modern Android Development (MAD)** best practices using Kotlin
 | **Custom Userscripts** | `ScriptManager` | **On-Device Execution** | Install and manage custom user scripts for page enhancement and ad customization. |
 | **QR Code Tools** | `QrCodeGenerator` & Scanner | **100% On-Device** | Instant hardware-accelerated QR code scanning and custom QR generation. |
 | **Reader Mode & Translate** | `ReaderModeManager` & `TranslationManager` | **Distraction-Free** | Clean reading view without clutter, plus integrated translation support. |
-| **Bilingual Localization** | Arabic & English | **Native UI** | Fully localized interface with native RTL support for Arabic and dynamic LTR switching. |
+| **Multilingual Localization** | `LanguageManager` (Arabic, English & French) | **Native UI** | Fully localized interface in Arabic, English, and French with native RTL support and dynamic language switching. |
 | **Zero Telemetry** | Pure Local Logic | **Complete Privacy** | No analytics SDKs, no diagnostic data collection, no background telemetry. |
 
 
@@ -71,8 +79,7 @@ Ren Browser follows clean architecture and modern Android design patterns:
 * **Language & Concurrency:** 100% Kotlin, Kotlin Coroutines, and StateFlow / SharedFlow.
 * **UI & Design:** Jetpack Compose, Material Design 3 (Material You), Dynamic Theming, and Smooth Transitions.
 * **Privacy & Network Stack:**
-  - `RenTor Engine` & `TorController` for SOCKS5 onion routing and bridge configurations.
-  - `Cloudflare 1.1.1.1 Engine` for DNS-over-HTTPS (DoH) encrypted lookups and WARP integration.
+  - `RenTor Engine` & `RenTorController` *(Plus edition)* for SOCKS5 onion routing and bridge configurations.
   - `Android WebView` with custom request interceptors, script injectors, and cookie sandboxing.
   - `OkHttp 4` with connection pooling and secure HTTP client interceptors.
 * **Hardware & Utility Engines:**
@@ -80,7 +87,7 @@ Ren Browser follows clean architecture and modern Android design patterns:
 * **Storage & Persistence:**
   - SharedPreferences and local SQLite storage strictly kept on-device with zero cloud dependencies.
 * **Testing:**
-  - JUnit 4 & Robolectric testing suite for core privacy managers (`RenTorTest`, `BookmarkManagerTest`, `SearchSuggestionManagerTest`, `TabSessionManagerTest`).
+  - JUnit 4 & Robolectric testing suite for core managers (`AdBlockManagerTest`, `BookmarkManagerTest`, `SearchSuggestionManagerTest`, `TabSessionManagerTest`, `UpdateUtilTest`, plus `RenTorTest` in **Ren Browser Plus**).
 
 
 ## 🔥 Installation
@@ -104,8 +111,13 @@ To build and test Ren Browser locally, make sure you have the latest version of 
    git clone https://github.com/hamzabellouch/ren-browser.git
    cd ren-browser
    ```
-2. Open the project in Android Studio.
-3. Sync Gradle dependencies.
+2. Navigate to the edition you want to build (`"Ren Browser"` for Standard, or `"Ren Browser +"` for Plus with built-in Tor):
+   ```bash
+   cd "Ren Browser"
+   # or for the Plus edition:
+   cd "Ren Browser +"
+   ```
+3. Open that edition folder in Android Studio and sync Gradle dependencies.
 4. Run the unit test suite:
    ```bash
    ./gradlew test
