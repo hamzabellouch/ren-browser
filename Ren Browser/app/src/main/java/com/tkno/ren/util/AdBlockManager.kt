@@ -3,32 +3,44 @@ package com.tkno.ren.util
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Arrays
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class FilterSubscription(
     val id: String,
     var title: String,
     val url: String,
     var filterCount: Int = 0,
-    var lastUpdatedTime: Long = System.currentTimeMillis() - 86400000L, // default: Yesterday
+    var lastUpdatedTime: Long = 0L,
     var isEnabled: Boolean = true,
     val isCustom: Boolean = false,
     var extraName: String = ""
 ) {
     fun getFormattedUpdate(): String {
+        if (lastUpdatedTime <= 0L) return "Not downloaded yet"
         val diff = System.currentTimeMillis() - lastUpdatedTime
         return when {
             diff < 60_000L -> "updated just now"
@@ -56,15 +68,52 @@ object AdBlockManager {
     private const val KEY_CUSTOM_FILTERS_TEXT = "custom_filters_text"
     private const val KEY_UPDATE_INTERVAL = "update_interval"
     private const val KEY_SUBSCRIPTIONS_JSON = "subscriptions_json"
+    private const val MAX_SUBSCRIPTION_BYTES = 25 * 1024 * 1024L // 25 MB
+    private const val MAX_REDIRECTS = 5
+    private const val RULE_CACHE_FILE_NAME = "parsed_rules_v1.bin"
+    private const val RULE_CACHE_MAGIC = 0x52454E41 // "RENA"
+    private const val RULE_CACHE_VERSION = 1
+    private const val MAX_CACHE_BUCKET_ITEMS = 1_500_000
+    private const val MAX_CACHE_STRING_BYTES = 65_536
+    private val SAFE_SUB_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,80}$")
 
-    // Default presets matching the reference UI
+    internal class ParsedRuleSet(
+        val domains: Array<String> = emptyArray(),
+        val exacts: Array<String> = emptyArray(),
+        val keywords: Array<String> = emptyArray(),
+        val thirdPartyDomains: Array<String> = emptyArray(),
+        val thirdPartyKeywords: Array<String> = emptyArray(),
+        val exceptionDomains: Array<String> = emptyArray(),
+        val exceptionKeywords: Array<String> = emptyArray()
+    )
+
+    internal fun sortAndDedupe(items: ArrayList<String>): Array<String> {
+        if (items.isEmpty()) return emptyArray()
+        items.sort()
+        var uniqueCount = 1
+        var prev = items[0]
+        for (i in 1 until items.size) {
+            val cur = items[i]
+            if (cur != prev) {
+                items[uniqueCount] = cur
+                prev = cur
+                uniqueCount++
+            }
+        }
+        val result = Array(uniqueCount) { idx -> items[idx] }
+        items.clear()
+        items.trimToSize()
+        return result
+    }
+
+    // Default presets with honest initial state (not downloaded yet)
     private val DEFAULT_PRESETS = listOf(
         FilterSubscription(
             id = "easylist",
             title = "EasyList",
             url = "https://easylist.to/easylist/easylist.txt",
-            filterCount = 78676,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
+            filterCount = 0,
+            lastUpdatedTime = 0L,
             isEnabled = true,
             isCustom = false,
             extraName = "Primary ad blocking list"
@@ -73,8 +122,8 @@ object AdBlockManager {
             id = "easyprivacy",
             title = "EasyPrivacy",
             url = "https://easylist.to/easylist/easyprivacy.txt",
-            filterCount = 54120,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
+            filterCount = 0,
+            lastUpdatedTime = 0L,
             isEnabled = true,
             isCustom = false,
             extraName = "Tracking & telemetry protection"
@@ -83,28 +132,18 @@ object AdBlockManager {
             id = "anti_adblock",
             title = "Adblock Warning Removal List",
             url = "https://easylist-downloads.adblockplus.org/antiadblockfilters.txt",
-            filterCount = 3026,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
+            filterCount = 0,
+            lastUpdatedTime = 0L,
             isEnabled = true,
             isCustom = false,
             extraName = "Anti-adblock warnings & popups"
         ),
         FilterSubscription(
-            id = "adguard_base",
-            title = "AdGuard Base",
-            url = "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_2_Base/filter.txt",
-            filterCount = 161822,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
-            isEnabled = true,
-            isCustom = false,
-            extraName = "filter_2_Base • Standard ad filters"
-        ),
-        FilterSubscription(
             id = "adguard_spyware",
             title = "AdGuard Tracking Protection",
             url = "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_3_Spyware/filter.txt",
-            filterCount = 331872,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
+            filterCount = 0,
+            lastUpdatedTime = 0L,
             isEnabled = false,
             isCustom = false,
             extraName = "filter_3_Spyware • Tracking & counters"
@@ -113,8 +152,8 @@ object AdBlockManager {
             id = "adguard_trackparam",
             title = "AdGuard URL Tracking Protection",
             url = "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_7_TrackParam/filter.txt",
-            filterCount = 3954,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
+            filterCount = 0,
+            lastUpdatedTime = 0L,
             isEnabled = true,
             isCustom = false,
             extraName = "filter_7_TrackParam • URL tracking strips"
@@ -123,8 +162,8 @@ object AdBlockManager {
             id = "adguard_experimental",
             title = "AdGuard Experimental",
             url = "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_1_Experimental/filter.txt",
-            filterCount = 265,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
+            filterCount = 0,
+            lastUpdatedTime = 0L,
             isEnabled = true,
             isCustom = false,
             extraName = "filter_1_Experimental • Experimental rules"
@@ -133,8 +172,8 @@ object AdBlockManager {
             id = "adguard_dns",
             title = "AdGuard DNS Filter",
             url = "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt",
-            filterCount = 45120,
-            lastUpdatedTime = System.currentTimeMillis() - 86400000L,
+            filterCount = 0,
+            lastUpdatedTime = 0L,
             isEnabled = true,
             isCustom = false,
             extraName = "AdGuard DNS • Host-based blocking"
@@ -161,13 +200,10 @@ object AdBlockManager {
         getPrefs(context).edit().putBoolean(KEY_ANTI_ADBLOCK_ENABLED, enabled).apply()
     }
 
-    // Built-in high performance ad & tracking domains list (active immediately out of the box)
     private val BUILTIN_AD_DOMAINS = hashSetOf(
-        // Google Ads & DoubleClick
         "doubleclick.net", "googleads.g.doubleclick.net", "pagead2.googlesyndication.com",
         "adservice.google.com", "googlesyndication.com", "adclick.g.doubleclick.net",
         "partnerad.l.doubleclick.net", "securepubads.g.doubleclick.net", "tpc.googlesyndication.com",
-        // Major Global Ad & Tracker Networks
         "criteo.com", "criteo.net", "outbrain.com", "taboola.com", "adnxs.com", "appnexus.com",
         "rubiconproject.com", "amazon-adsystem.com", "aax.amazon-adsystem.com",
         "popads.net", "popcash.net", "propellerads.com", "adsterra.com", "adform.net",
@@ -185,7 +221,6 @@ object AdBlockManager {
         "adcash.com", "yieldoptimizer.com", "yieldlab.net", "indexexchange.com",
         "media.net", "bidvertiser.com", "infolinks.com", "adpushup.com", "admixer.net",
         "pubmatic.com", "sonobi.com", "quantcount.com", "quantserve.com",
-        // Analytics & Tracking used for ad delivery
         "google-analytics.com", "ssl.google-analytics.com", "googletagmanager.com",
         "googletagservices.com", "hotjar.com", "mouseflow.com", "clarity.ms"
     )
@@ -211,32 +246,28 @@ object AdBlockManager {
     )
 
     fun initAtStartup(context: Context) {
+        updateCustomFilterCache(getCustomFilters(context))
         loadActiveRules(context)
     }
 
-    /**
-     * Determines if a request is specifically an Anti-Adblock detector script trap (e.g. FuckAdBlock, BlockAdBlock),
-     * rather than an actual ad delivery script.
-     * Actual ad scripts MUST be blocked completely (dropped), while only honeypot trap scripts receive the bait stub.
-     */
     fun isBaitScriptRequest(url: String): Boolean {
         val lower = url.lowercase(Locale.ROOT)
         val path = extractPath(lower)
         val filename = path.substringAfterLast('/')
 
         return filename == "fuckadblock.js" ||
-               filename == "blockadblock.js" ||
-               filename == "adblock-detector.js" ||
-               filename == "detect-adblock.js" ||
-               filename == "adblock-checker.js" ||
-               filename == "adblocker.js" ||
-               filename == "prebid-ads.js" ||
-               filename == "ads-prebid.js" ||
-               filename == "ads-check.js" ||
-               filename == "ad-check.js" ||
-               lower.contains("/fuckadblock") ||
-               lower.contains("/blockadblock") ||
-               lower.contains("/adblock-detector")
+            filename == "blockadblock.js" ||
+            filename == "adblock-detector.js" ||
+            filename == "detect-adblock.js" ||
+            filename == "adblock-checker.js" ||
+            filename == "adblocker.js" ||
+            filename == "prebid-ads.js" ||
+            filename == "ads-prebid.js" ||
+            filename == "ads-check.js" ||
+            filename == "ad-check.js" ||
+            lower.contains("/fuckadblock") ||
+            lower.contains("/blockadblock") ||
+            lower.contains("/adblock-detector")
     }
 
     fun getBaitScriptResponse(): String {
@@ -262,7 +293,17 @@ object AdBlockManager {
         """.trimIndent()
     }
 
-    fun getCosmeticHidingScript(): String {
+    fun getCosmeticHidingScript(context: Context): String {
+        val includeIntrusive = SiteConfigManager.isIntrusiveAdsBlocked(context)
+        return getCosmeticHidingScript(includeIntrusive)
+    }
+
+    fun getCosmeticHidingScript(includeIntrusive: Boolean = true): String {
+        val extraIntrusiveCss = if (includeIntrusive) {
+            ", .popup-ad, .interstitial-ad, .sticky-ad, [class*=\"sticky-ad\"], [id*=\"sticky-ad\"], [class*=\"floating-ad\"], [id*=\"floating-ad\"]"
+        } else {
+            ""
+        }
         return """
             (function() {
                 try {
@@ -271,7 +312,7 @@ object AdBlockManager {
                         var style = document.createElement('style');
                         style.id = styleId;
                         style.type = 'text/css';
-                        style.innerHTML = 'ins.adsbygoogle, .adsbygoogle, .ad-banner, .ad-container, .ad-box, .advertisement, .ad-slot, .ad-wrapper, [id^="google_ads_"], [id^="div-gpt-ad"], [id^="ad-slot-"], [class*="ad_slot"], [class*="ad-slot"], [class*="ad-banner"], [id*="ad-banner"], [class*="ad-container"], [id*="ad-container"], [class*="ad-wrapper"], [id*="ad-wrapper"], .outbrain_widget, .trc_related_container, .taboola-placeholder, .taboola, .outbrain, #sponsored-posts, .sponsored-content, [data-ad-unit], [data-ad-client], [data-ad-slot], iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"], iframe[src*="adnxs.com"], iframe[src*="criteo.com"], iframe[src*="rubiconproject.com"], iframe[src*="amazon-adsystem.com"], iframe[src*="popads.net"], iframe[src*="propellerads.com"], iframe[src*="adsterra.com"], div[class*="adsbox"], div[class*="ad-placement"], div[id*="ad-placement"], div[class*="dfp-ad"], div[id*="dfp-ad"] { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; width: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: none !important; pointer-events: none !important; }';
+                        style.innerHTML = 'ins.adsbygoogle, .adsbygoogle, .ad-banner, .ad-container, .ad-box, .advertisement, .ad-slot, .ad-wrapper, [id^="google_ads_"], [id^="div-gpt-ad"], [id^="ad-slot-"], [class*="ad_slot"], [class*="ad-slot"], [class*="ad-banner"], [id*="ad-banner"], [class*="ad-container"], [id*="ad-container"], [class*="ad-wrapper"], [id*="ad-wrapper"], .outbrain_widget, .trc_related_container, .taboola-placeholder, .taboola, .outbrain, #sponsored-posts, .sponsored-content, [data-ad-unit], [data-ad-client], [data-ad-slot], iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"], iframe[src*="adnxs.com"], iframe[src*="criteo.com"], iframe[src*="rubiconproject.com"], iframe[src*="amazon-adsystem.com"], iframe[src*="popads.net"], iframe[src*="propellerads.com"], iframe[src*="adsterra.com"], div[class*="adsbox"], div[class*="ad-placement"], div[id*="ad-placement"], div[class*="dfp-ad"], div[id*="dfp-ad"]$extraIntrusiveCss { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; width: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: none !important; pointer-events: none !important; }';
                         (document.head || document.documentElement).appendChild(style);
                     }
 
@@ -306,11 +347,16 @@ object AdBlockManager {
                         removeAdElements();
                     }
 
-                    if (window.MutationObserver) {
-                        var observer = new MutationObserver(function() {
-                            removeAdElements();
+                    if (window.MutationObserver && !window.__renAdCosmeticObserver) {
+                        var debounceTimer = null;
+                        window.__renAdCosmeticObserver = new MutationObserver(function() {
+                            if (debounceTimer) return;
+                            debounceTimer = setTimeout(function() {
+                                debounceTimer = null;
+                                removeAdElements();
+                            }, 150);
                         });
-                        observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
+                        window.__renAdCosmeticObserver.observe(document.documentElement || document.body, { childList: true, subtree: true });
                     }
                 } catch(e) {}
             })();
@@ -383,9 +429,9 @@ object AdBlockManager {
         """.trimIndent()
     }
 
-    private val memoryBlockedCount = java.util.concurrent.atomic.AtomicLong(-1L)
-    private val memorySavedBytes = java.util.concurrent.atomic.AtomicLong(-1L)
-    private var lastSaveTime = 0L
+    private val memoryBlockedCount = AtomicLong(-1L)
+    private val memorySavedBytes = AtomicLong(-1L)
+    private val lastSaveTime = AtomicLong(0L)
 
     fun getBlockedStats(context: Context): Pair<Long, Long> {
         val prefs = getPrefs(context)
@@ -429,15 +475,15 @@ object AdBlockManager {
         return when {
             lowerUrl.contains(".mp4") || lowerUrl.contains(".m3u8") || lowerUrl.contains(".webm") ||
                 lowerUrl.contains("vast") || lowerUrl.contains("vpaid") || lowerUrl.contains("preroll") ||
-                lowerUrl.contains("/video") -> 460800L // ~450 KB video ad
+                lowerUrl.contains("/video") -> 460800L
             lowerUrl.contains(".js") || lowerUrl.contains("analytics") || lowerUrl.contains("gtag") ||
-                lowerUrl.contains("fbevents") || lowerUrl.contains("pagead") || lowerUrl.contains("prebid") -> 87040L // ~85 KB script
+                lowerUrl.contains("fbevents") || lowerUrl.contains("pagead") || lowerUrl.contains("prebid") -> 87040L
             lowerUrl.contains(".png") || lowerUrl.contains(".jpg") || lowerUrl.contains(".jpeg") ||
                 lowerUrl.contains(".webp") || lowerUrl.contains(".gif") || lowerUrl.contains("banner") ||
-                lowerUrl.contains("creative") -> 66560L // ~65 KB banner image
+                lowerUrl.contains("creative") -> 66560L
             lowerUrl.contains("pixel") || lowerUrl.contains("beacon") || lowerUrl.contains("collect") ||
-                lowerUrl.contains("telemetry") || lowerUrl.contains("metrics") || lowerUrl.contains("ping") -> 4096L // ~4 KB tracker
-            else -> 32768L // ~32 KB average ad request
+                lowerUrl.contains("telemetry") || lowerUrl.contains("metrics") || lowerUrl.contains("ping") -> 4096L
+            else -> 32768L
         }
     }
 
@@ -449,17 +495,17 @@ object AdBlockManager {
             memoryBlockedCount.compareAndSet(-1L, count)
             memorySavedBytes.compareAndSet(-1L, bytes)
         }
-        val currentCount = memoryBlockedCount.incrementAndGet()
-        val currentBytes = memorySavedBytes.addAndGet(estimatedBytes)
+        memoryBlockedCount.incrementAndGet()
+        memorySavedBytes.addAndGet(estimatedBytes)
 
         val now = System.currentTimeMillis()
-        if (now - lastSaveTime > 1000L) {
-            lastSaveTime = now
+        val prev = lastSaveTime.get()
+        if (now - prev > 1000L && lastSaveTime.compareAndSet(prev, now)) {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     getPrefs(context).edit()
-                        .putLong(KEY_BLOCKED_ADS_COUNT, currentCount)
-                        .putLong(KEY_SAVED_DATA_BYTES, currentBytes)
+                        .putLong(KEY_BLOCKED_ADS_COUNT, memoryBlockedCount.get())
+                        .putLong(KEY_SAVED_DATA_BYTES, memorySavedBytes.get())
                         .apply()
                 } catch (_: Exception) {}
             }
@@ -469,7 +515,7 @@ object AdBlockManager {
     fun resetStats(context: Context) {
         memoryBlockedCount.set(0L)
         memorySavedBytes.set(0L)
-        lastSaveTime = System.currentTimeMillis()
+        lastSaveTime.set(System.currentTimeMillis())
         getPrefs(context).edit()
             .putLong(KEY_BLOCKED_ADS_COUNT, 0L)
             .putLong(KEY_SAVED_DATA_BYTES, 0L)
@@ -482,6 +528,7 @@ object AdBlockManager {
 
     fun setCustomFilters(context: Context, text: String) {
         getPrefs(context).edit().putString(KEY_CUSTOM_FILTERS_TEXT, text).apply()
+        updateCustomFilterCache(text)
     }
 
     fun getUpdateInterval(context: Context): String {
@@ -495,9 +542,8 @@ object AdBlockManager {
     fun getSubscriptions(context: Context): List<FilterSubscription> {
         val jsonStr = getPrefs(context).getString(KEY_SUBSCRIPTIONS_JSON, null)
         if (jsonStr.isNullOrEmpty()) {
-            // Store initial presets
             saveSubscriptions(context, DEFAULT_PRESETS)
-            return DEFAULT_PRESETS
+            return DEFAULT_PRESETS.map { it.copy() }
         }
 
         val list = mutableListOf<FilterSubscription>()
@@ -511,7 +557,7 @@ object AdBlockManager {
                         title = obj.optString("title", ""),
                         url = obj.optString("url", ""),
                         filterCount = obj.optInt("filterCount", 0),
-                        lastUpdatedTime = obj.optLong("lastUpdatedTime", System.currentTimeMillis()),
+                        lastUpdatedTime = obj.optLong("lastUpdatedTime", 0L),
                         isEnabled = obj.optBoolean("isEnabled", true),
                         isCustom = obj.optBoolean("isCustom", false),
                         extraName = obj.optString("extraName", "")
@@ -520,12 +566,17 @@ object AdBlockManager {
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            return DEFAULT_PRESETS
+            return DEFAULT_PRESETS.map { it.copy() }
         }
 
-        // Migrate presets to ensure clean title and extraName
         val presetMap = DEFAULT_PRESETS.associateBy { it.id }
-        var hasChanges = false
+        var hasChanges = list.removeAll { !it.isCustom && it.id == "adguard_base" }
+        if (hasChanges) {
+            try {
+                val legacyFile = File(getRulesDir(context), "sub_adguard_base.txt")
+                if (legacyFile.exists()) legacyFile.delete()
+            } catch (_: Exception) {}
+        }
         for (sub in list) {
             if (!sub.isCustom) {
                 presetMap[sub.id]?.let { defaultPreset ->
@@ -562,142 +613,434 @@ object AdBlockManager {
         getPrefs(context).edit().putString(KEY_SUBSCRIPTIONS_JSON, arr.toString()).apply()
     }
 
-    private val subBlockedDomains = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val subExactUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val subKeywords = java.util.concurrent.CopyOnWriteArrayList<String>()
+    @Volatile
+    private var subRuleSet = ParsedRuleSet()
+    @Volatile
+    private var lastLoadedFingerprint: String = ""
+    @Volatile
+    private var customFilterTextCached: String? = null
+    @Volatile
+    private var customRuleSet = ParsedRuleSet()
     @Volatile
     private var isRulesLoaded = false
 
-    private fun getRulesDir(context: Context): java.io.File {
-        val dir = java.io.File(context.filesDir, "adblock_rules")
+    private val isLoadingRules = AtomicBoolean(false)
+    private val pendingReload = AtomicBoolean(false)
+
+    private fun computeSubscriptionsFingerprint(enabledSubs: List<FilterSubscription>, dir: File): String {
+        if (enabledSubs.isEmpty()) return "EMPTY"
+        return enabledSubs.sortedBy { it.id }.joinToString("|") { sub ->
+            val file = resolveRuleFile(dir, sub.id, "txt")
+            if (file != null && file.exists()) {
+                "${sub.id}:${file.length()}:${file.lastModified()}"
+            } else {
+                "${sub.id}:-1:-1"
+            }
+        }
+    }
+
+    private fun getRulesDir(context: Context): File {
+        val dir = File(context.filesDir, "adblock_rules")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
 
-    fun loadActiveRules(context: Context) {
-        CoroutineScope(Dispatchers.IO).launch {
-            val enabledSubs = getSubscriptions(context).filter { it.isEnabled }
-            val newDomains = mutableSetOf<String>()
-            val newExacts = mutableSetOf<String>()
-            val newKeywords = mutableListOf<String>()
+    private fun resolveRuleFile(dir: File, id: String, ext: String = "txt"): File? {
+        if (!SAFE_SUB_ID_REGEX.matches(id)) return null
+        val file = File(dir, "sub_${id}.$ext")
+        return try {
+            if (file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) file else null
+        } catch (_: Exception) {
+            null
+        }
+    }
 
-            val dir = getRulesDir(context)
-            var hasAnyRuleFile = false
+    private fun parseRuleLines(lines: Sequence<String>): ParsedRuleSet {
+        val domains = ArrayList<String>()
+        val exacts = ArrayList<String>()
+        val keywords = ArrayList<String>()
+        val tpDomains = ArrayList<String>()
+        val tpKeywords = ArrayList<String>()
+        val excDomains = ArrayList<String>()
+        val excKeywords = ArrayList<String>()
 
-            for (sub in enabledSubs) {
-                val file = java.io.File(dir, "sub_${sub.id}.txt")
-                if (file.exists() && file.length() > 0) {
-                    hasAnyRuleFile = true
-                    try {
-                        file.forEachLine { line ->
-                            parseFilterRule(line, newDomains, newExacts, newKeywords)
+        for (line in lines) {
+            parseFilterRuleInternal(
+                line,
+                domains,
+                exacts,
+                keywords,
+                tpDomains,
+                tpKeywords,
+                excDomains,
+                excKeywords
+            )
+        }
+        return ParsedRuleSet(
+            domains = sortAndDedupe(domains),
+            exacts = sortAndDedupe(exacts),
+            keywords = sortAndDedupe(keywords),
+            thirdPartyDomains = sortAndDedupe(tpDomains),
+            thirdPartyKeywords = sortAndDedupe(tpKeywords),
+            exceptionDomains = sortAndDedupe(excDomains),
+            exceptionKeywords = sortAndDedupe(excKeywords)
+        )
+    }
+
+    private fun updateCustomFilterCache(text: String) {
+        if (text.isEmpty()) {
+            customRuleSet = ParsedRuleSet()
+            customFilterTextCached = ""
+            return
+        }
+        customRuleSet = parseRuleLines(text.lineSequence())
+        customFilterTextCached = text
+    }
+
+    internal fun writeRuleCache(cacheFile: File, fingerprint: String, ruleSet: ParsedRuleSet): Boolean {
+        val tempFile = File(cacheFile.parentFile ?: return false, "${cacheFile.name}.tmp")
+        return try {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(tempFile), 64 * 1024)).use { out ->
+                out.writeInt(RULE_CACHE_MAGIC)
+                out.writeInt(RULE_CACHE_VERSION)
+                writeUtf8Bytes(out, fingerprint)
+                writeStringArray(out, ruleSet.domains)
+                writeStringArray(out, ruleSet.exacts)
+                writeStringArray(out, ruleSet.keywords)
+                writeStringArray(out, ruleSet.thirdPartyDomains)
+                writeStringArray(out, ruleSet.thirdPartyKeywords)
+                writeStringArray(out, ruleSet.exceptionDomains)
+                writeStringArray(out, ruleSet.exceptionKeywords)
+            }
+            if (!tempFile.renameTo(cacheFile)) {
+                tempFile.copyTo(cacheFile, overwrite = true)
+                tempFile.delete()
+            }
+            true
+        } catch (_: Exception) {
+            runCatching { tempFile.delete() }
+            false
+        }
+    }
+
+    internal fun readRuleCache(cacheFile: File, expectedFingerprint: String): ParsedRuleSet? {
+        if (!cacheFile.exists() || cacheFile.length() < 12L) return null
+        return try {
+            DataInputStream(BufferedInputStream(FileInputStream(cacheFile), 64 * 1024)).use { inp ->
+                if (inp.readInt() != RULE_CACHE_MAGIC) return null
+                if (inp.readInt() != RULE_CACHE_VERSION) return null
+                val bufHolder = arrayOf(ByteArray(256))
+                val cachedFp = readUtf8Bytes(inp, bufHolder) ?: return null
+                if (cachedFp != expectedFingerprint) return null
+                val domains = readStringArray(inp, bufHolder) ?: return null
+                val exacts = readStringArray(inp, bufHolder) ?: return null
+                val keywords = readStringArray(inp, bufHolder) ?: return null
+                val tpDomains = readStringArray(inp, bufHolder) ?: return null
+                val tpKeywords = readStringArray(inp, bufHolder) ?: return null
+                val excDomains = readStringArray(inp, bufHolder) ?: return null
+                val excKeywords = readStringArray(inp, bufHolder) ?: return null
+                ParsedRuleSet(
+                    domains = domains,
+                    exacts = exacts,
+                    keywords = keywords,
+                    thirdPartyDomains = tpDomains,
+                    thirdPartyKeywords = tpKeywords,
+                    exceptionDomains = excDomains,
+                    exceptionKeywords = excKeywords
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeUtf8Bytes(out: DataOutputStream, value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        out.writeInt(bytes.size)
+        out.write(bytes)
+    }
+
+    private fun readUtf8Bytes(inp: DataInputStream, bufHolder: Array<ByteArray>): String? {
+        val len = inp.readInt()
+        if (len < 0 || len > MAX_CACHE_STRING_BYTES) return null
+        if (len == 0) return ""
+        var buf = bufHolder[0]
+        if (buf.size < len) {
+            buf = ByteArray(maxOf(len, buf.size * 2).coerceAtMost(MAX_CACHE_STRING_BYTES))
+            bufHolder[0] = buf
+        }
+        inp.readFully(buf, 0, len)
+        return String(buf, 0, len, Charsets.UTF_8)
+    }
+
+    private fun writeStringArray(out: DataOutputStream, items: Array<String>) {
+        out.writeInt(items.size)
+        for (item in items) {
+            writeUtf8Bytes(out, item)
+        }
+    }
+
+    private fun readStringArray(inp: DataInputStream, bufHolder: Array<ByteArray>): Array<String>? {
+        val count = inp.readInt()
+        if (count < 0 || count > MAX_CACHE_BUCKET_ITEMS) return null
+        if (count == 0) return emptyArray()
+        return Array(count) {
+            readUtf8Bytes(inp, bufHolder) ?: return null
+        }
+    }
+
+    private fun reloadRulesFromDisk(enabledSubs: List<FilterSubscription>, dir: File, force: Boolean = false): Boolean {
+        val fingerprint = computeSubscriptionsFingerprint(enabledSubs, dir)
+        if (!force && isRulesLoaded && fingerprint == lastLoadedFingerprint) {
+            runCatching {
+                Log.i("AdBlockManager", "Skipped redundant reload (subscriptions unchanged)")
+            }
+            return subRuleSet.domains.isNotEmpty() ||
+                subRuleSet.keywords.isNotEmpty() ||
+                subRuleSet.thirdPartyDomains.isNotEmpty() ||
+                subRuleSet.exacts.isNotEmpty() ||
+                subRuleSet.exceptionDomains.isNotEmpty()
+        }
+
+        val startMs = System.currentTimeMillis()
+        val cacheFile = File(dir, RULE_CACHE_FILE_NAME)
+
+        if (fingerprint == "EMPTY") {
+            subRuleSet = ParsedRuleSet()
+            lastLoadedFingerprint = ""
+            isRulesLoaded = true
+            runCatching { if (cacheFile.exists()) cacheFile.delete() }
+            return false
+        }
+
+        if (!force) {
+            val cached = readRuleCache(cacheFile, fingerprint)
+            if (cached != null) {
+                subRuleSet = cached
+                lastLoadedFingerprint = fingerprint
+                isRulesLoaded = true
+                val elapsedMs = System.currentTimeMillis() - startMs
+                runCatching {
+                    Log.i(
+                        "AdBlockManager",
+                        "Loaded rules from binary cache in ${elapsedMs}ms (domains=${cached.domains.size}, kw=${cached.keywords.size}, tpDomains=${cached.thirdPartyDomains.size}, tpKw=${cached.thirdPartyKeywords.size}, exc=${cached.exceptionDomains.size + cached.exceptionKeywords.size})"
+                    )
+                }
+                return cached.domains.isNotEmpty() ||
+                    cached.keywords.isNotEmpty() ||
+                    cached.thirdPartyDomains.isNotEmpty() ||
+                    cached.exacts.isNotEmpty() ||
+                    cached.exceptionDomains.isNotEmpty()
+            }
+        }
+
+        val domains = ArrayList<String>()
+        val exacts = ArrayList<String>()
+        val keywords = ArrayList<String>()
+        val tpDomains = ArrayList<String>()
+        val tpKeywords = ArrayList<String>()
+        val excDomains = ArrayList<String>()
+        val excKeywords = ArrayList<String>()
+        var hasAnyRuleFile = false
+
+        for (sub in enabledSubs) {
+            val file = resolveRuleFile(dir, sub.id, "txt") ?: continue
+            if (file.exists() && file.length() > 0) {
+                hasAnyRuleFile = true
+                try {
+                    file.bufferedReader(Charsets.UTF_8, 32 * 1024).useLines { seq ->
+                        for (line in seq) {
+                            parseFilterRuleInternal(
+                                line,
+                                domains,
+                                exacts,
+                                keywords,
+                                tpDomains,
+                                tpKeywords,
+                                excDomains,
+                                excKeywords
+                            )
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
                     }
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
             }
+        }
 
-            subBlockedDomains.clear()
-            subBlockedDomains.addAll(newDomains)
-            subExactUrls.clear()
-            subExactUrls.addAll(newExacts)
-            subKeywords.clear()
-            subKeywords.addAll(newKeywords)
-            isRulesLoaded = true
+        val parsedRuleSet = ParsedRuleSet(
+            domains = sortAndDedupe(domains),
+            exacts = sortAndDedupe(exacts),
+            keywords = sortAndDedupe(keywords),
+            thirdPartyDomains = sortAndDedupe(tpDomains),
+            thirdPartyKeywords = sortAndDedupe(tpKeywords),
+            exceptionDomains = sortAndDedupe(excDomains),
+            exceptionKeywords = sortAndDedupe(excKeywords)
+        )
+        subRuleSet = parsedRuleSet
+        lastLoadedFingerprint = if (hasAnyRuleFile) fingerprint else ""
+        isRulesLoaded = true
+        if (hasAnyRuleFile) {
+            writeRuleCache(cacheFile, fingerprint, parsedRuleSet)
+        } else {
+            runCatching { if (cacheFile.exists()) cacheFile.delete() }
+        }
+        val elapsedMs = System.currentTimeMillis() - startMs
+        if (hasAnyRuleFile) {
+            runCatching {
+                Log.i(
+                    "AdBlockManager",
+                    "Loaded rules in ${elapsedMs}ms (domains=${parsedRuleSet.domains.size}, kw=${parsedRuleSet.keywords.size}, tpDomains=${parsedRuleSet.thirdPartyDomains.size}, tpKw=${parsedRuleSet.thirdPartyKeywords.size}, exc=${parsedRuleSet.exceptionDomains.size + parsedRuleSet.exceptionKeywords.size})"
+                )
+            }
+        }
+        return hasAnyRuleFile
+    }
 
-            // If this is the initial launch and no subscription files have been downloaded yet,
-            // automatically download the top enabled presets (e.g. EasyList) in the background.
-            if (!hasAnyRuleFile) {
-                val primarySubs = enabledSubs.take(3)
-                var anyDownloaded = false
-                val currentList = getSubscriptions(context).toMutableList()
-
-                for (sub in primarySubs) {
-                    val count = downloadAndSaveSubscription(context, sub)
-                    if (count > 0) {
-                        anyDownloaded = true
-                        val idx = currentList.indexOfFirst { it.id == sub.id }
-                        if (idx >= 0) {
-                            currentList[idx].filterCount = count
-                            currentList[idx].lastUpdatedTime = System.currentTimeMillis()
-                        }
+    fun loadActiveRules(context: Context) {
+        val appContext = context.applicationContext
+        if (!isLoadingRules.compareAndSet(false, true)) {
+            pendingReload.set(true)
+            return
+        }
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                do {
+                    pendingReload.set(false)
+                    if (customFilterTextCached == null) {
+                        updateCustomFilterCache(getCustomFilters(appContext))
                     }
-                }
-                if (anyDownloaded) {
-                    saveSubscriptions(context, currentList)
-                    // Reload the newly downloaded rules into memory sets
-                    val updatedDomains = mutableSetOf<String>()
-                    val updatedExacts = mutableSetOf<String>()
-                    val updatedKeywords = mutableListOf<String>()
-                    for (sub in getSubscriptions(context).filter { it.isEnabled }) {
-                        val file = java.io.File(dir, "sub_${sub.id}.txt")
-                        if (file.exists()) {
-                            try {
-                                file.forEachLine { line ->
-                                    val rule = line.trim().lowercase(Locale.ROOT)
-                                    if (rule.isNotEmpty() && !rule.startsWith("!") && !rule.startsWith("[")) {
-                                        if (rule.startsWith("||")) {
-                                            val d = rule.substring(2).trimEnd('^')
-                                            if (d.isNotEmpty()) updatedDomains.add(d)
-                                        } else if (rule.startsWith("|") && rule.endsWith("|") && rule.length > 2) {
-                                            updatedExacts.add(rule.substring(1, rule.length - 1))
-                                        } else if (!rule.contains("##") && !rule.contains("#?#")) {
-                                            updatedKeywords.add(rule)
-                                        }
-                                    }
+                    val enabledSubs = getSubscriptions(appContext).filter { it.isEnabled }
+                    val dir = getRulesDir(appContext)
+                    val hasAnyRuleFile = reloadRulesFromDisk(enabledSubs, dir)
+
+                    if (!hasAnyRuleFile) {
+                        val primarySubs = enabledSubs.take(3)
+                        var anyDownloaded = false
+                        val currentList = getSubscriptions(appContext).toMutableList()
+
+                        for (sub in primarySubs) {
+                            val count = downloadAndSaveSubscription(appContext, sub)
+                            if (count > 0) {
+                                anyDownloaded = true
+                                val idx = currentList.indexOfFirst { it.id == sub.id }
+                                if (idx >= 0) {
+                                    currentList[idx].filterCount = count
+                                    currentList[idx].lastUpdatedTime = System.currentTimeMillis()
                                 }
-                            } catch (_: Exception) {}
+                            }
+                        }
+                        if (anyDownloaded) {
+                            saveSubscriptions(appContext, currentList)
+                            reloadRulesFromDisk(getSubscriptions(appContext).filter { it.isEnabled }, dir)
                         }
                     }
-                    subBlockedDomains.addAll(updatedDomains)
-                    subExactUrls.addAll(updatedExacts)
-                    subKeywords.addAll(updatedKeywords)
-                }
+                } while (pendingReload.get())
+            } finally {
+                isLoadingRules.set(false)
             }
         }
     }
 
     private fun downloadAndSaveSubscription(context: Context, sub: FilterSubscription): Int {
+        val dir = getRulesDir(context)
+        val tempFile = resolveRuleFile(dir, sub.id, "tmp") ?: return 0
+        val targetFile = resolveRuleFile(dir, sub.id, "txt") ?: return 0
         var count = 0
-        var conn: HttpURLConnection? = null
-        val tempFile = java.io.File(getRulesDir(context), "sub_${sub.id}.tmp")
-        val targetFile = java.io.File(getRulesDir(context), "sub_${sub.id}.txt")
+        var currentUrl = sub.url.trim()
+        var redirects = 0
 
         try {
-            val url = URL(sub.url)
-            conn = url.openConnection() as HttpURLConnection
-            conn.connectTimeout = 10000
-            conn.readTimeout = 15000
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "RenBrowser/1.0 (Android)")
+            while (redirects <= MAX_REDIRECTS) {
+                val parsed = URL(currentUrl)
+                if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                    return 0
+                }
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (parsed.openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "RenBrowser/1.0 (Android)")
+                    }
+                    val code = conn.responseCode
+                    if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                        code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                        code == HttpURLConnection.HTTP_SEE_OTHER ||
+                        code == 307 || code == 308
+                    ) {
+                        val loc = conn.getHeaderField("Location") ?: return 0
+                        val nextUrl = URL(parsed, loc).toString()
+                        if (!nextUrl.startsWith("https://", ignoreCase = true)) return 0
+                        currentUrl = nextUrl
+                        redirects++
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        return 0
+                    }
+                    val contentLength = conn.contentLengthLong
+                    if (contentLength > MAX_SUBSCRIPTION_BYTES) {
+                        return 0
+                    }
 
-            if (conn.responseCode in 200..299) {
-                tempFile.bufferedWriter().use { writer ->
-                    BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
-                        var line: String?
-                        while (reader.readLine().also { line = it } != null) {
-                            val trimmed = line?.trim() ?: continue
-                            if (trimmed.isNotEmpty() && !trimmed.startsWith("!") && !trimmed.startsWith("[")) {
-                                writer.write(trimmed)
-                                writer.newLine()
-                                count++
+                    var bytesWritten = 0L
+                    tempFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                            var line: String?
+                            while (reader.readLine().also { line = it } != null) {
+                                val trimmed = line?.trim() ?: continue
+                                bytesWritten += trimmed.length + 1
+                                if (bytesWritten > MAX_SUBSCRIPTION_BYTES) {
+                                    throw java.io.IOException("Subscription file exceeded 25 MB limit")
+                                }
+                                if (trimmed.isNotEmpty() && !trimmed.startsWith("!") && !trimmed.startsWith("[")) {
+                                    writer.write(trimmed)
+                                    writer.newLine()
+                                    count++
+                                }
                             }
                         }
                     }
-                }
-                if (tempFile.exists()) {
-                    if (targetFile.exists()) targetFile.delete()
-                    tempFile.renameTo(targetFile)
+                    if (tempFile.exists() && count > 0) {
+                        if (!tempFile.renameTo(targetFile)) {
+                            tempFile.copyTo(targetFile, overwrite = true)
+                            tempFile.delete()
+                        }
+                    }
+                    return count
+                } finally {
+                    conn?.disconnect()
                 }
             }
         } catch (e: Exception) {
             e.printStackTrace()
+            count = 0
         } finally {
             try { tempFile.delete() } catch (_: Exception) {}
-            conn?.disconnect()
         }
         return count
+    }
+
+    fun isValidSubscriptionUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.isEmpty()) return false
+        val lower = clean.lowercase(Locale.ROOT)
+        if (lower.startsWith("http://")) return false
+        val normalized = if (!lower.startsWith("https://")) {
+            if (lower.contains("://")) return false
+            "https://$clean"
+        } else {
+            clean
+        }
+        return try {
+            val u = URL(normalized)
+            u.protocol.equals("https", ignoreCase = true) && !u.host.isNullOrBlank()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun addSubscription(
@@ -708,10 +1051,12 @@ object AdBlockManager {
     ): FilterSubscription {
         val list = getSubscriptions(context).toMutableList()
         val cleanUrl = url.trim()
-        val normalizedUrl = if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-            "https://$cleanUrl"
-        } else {
-            cleanUrl
+        val lower = cleanUrl.lowercase(Locale.ROOT)
+        val normalizedUrl = when {
+            lower.startsWith("https://") -> cleanUrl
+            lower.startsWith("http://") -> "https://" + cleanUrl.substring(7)
+            !lower.contains("://") -> "https://$cleanUrl"
+            else -> cleanUrl
         }
 
         val formattedTitle = if (!title.isNullOrBlank()) {
@@ -719,7 +1064,8 @@ object AdBlockManager {
         } else {
             if (normalizedUrl.length > 36) {
                 val prefix = normalizedUrl.substring(0, 24)
-                val suffix = normalizedUrl.substring(normalizedUrl.lastIndexOf('/'))
+                val lastSlash = normalizedUrl.lastIndexOf('/')
+                val suffix = if (lastSlash >= 0) normalizedUrl.substring(lastSlash) else ""
                 "$prefix...$suffix"
             } else {
                 normalizedUrl
@@ -731,7 +1077,7 @@ object AdBlockManager {
             title = formattedTitle,
             url = normalizedUrl,
             filterCount = 0,
-            lastUpdatedTime = System.currentTimeMillis(),
+            lastUpdatedTime = 0L,
             isEnabled = true,
             isCustom = true
         )
@@ -774,8 +1120,11 @@ object AdBlockManager {
         val list = getSubscriptions(context).filterNot { it.id == id }
         saveSubscriptions(context, list)
         try {
-            val targetFile = java.io.File(getRulesDir(context), "sub_${id}.txt")
-            if (targetFile.exists()) targetFile.delete()
+            val dir = getRulesDir(context)
+            val targetFile = resolveRuleFile(dir, id, "txt")
+            if (targetFile != null && targetFile.exists()) targetFile.delete()
+            val cacheFile = File(dir, RULE_CACHE_FILE_NAME)
+            if (cacheFile.exists()) cacheFile.delete()
         } catch (_: Exception) {}
         loadActiveRules(context)
     }
@@ -794,8 +1143,8 @@ object AdBlockManager {
                     val count = downloadAndSaveSubscription(context, item)
                     if (count > 0) {
                         item.filterCount = count
+                        item.lastUpdatedTime = System.currentTimeMillis()
                     }
-                    item.lastUpdatedTime = System.currentTimeMillis()
                 }
                 withContext(Dispatchers.Main) {
                     onProgress(i + 1, total)
@@ -831,47 +1180,175 @@ object AdBlockManager {
         }
     }
 
+    private fun isThirdPartyRequest(requestHost: String, pageHost: String): Boolean {
+        if (requestHost.isEmpty() || pageHost.isEmpty()) return false
+        if (requestHost == pageHost) return false
+        val reqBase = registrableApprox(requestHost)
+        val pageBase = registrableApprox(pageHost)
+        return reqBase != pageBase
+    }
+
+    private fun registrableApprox(host: String): String {
+        val parts = host.trimEnd('.').split('.')
+        return if (parts.size >= 2) {
+            "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        } else {
+            host
+        }
+    }
+
     internal fun parseFilterRule(
         rawLine: String,
         outDomains: MutableSet<String>,
         outExacts: MutableSet<String>,
         outKeywords: MutableCollection<String>
     ) {
-        val trimmed = rawLine.trim().lowercase(Locale.ROOT)
-        if (trimmed.isEmpty() ||
-            trimmed.startsWith("!") ||
-            trimmed.startsWith("[") ||
-            trimmed.startsWith("@@") ||
-            trimmed.contains("##") ||
-            trimmed.contains("#@#") ||
-            trimmed.contains("#?#")
+        parseFilterRuleInternal(
+            rawLine,
+            outDomains,
+            outExacts,
+            outKeywords,
+            null,
+            null,
+            null,
+            null
+        )
+    }
+
+    private fun parseFilterRuleInternal(
+        rawLine: String,
+        outDomains: MutableCollection<String>,
+        outExacts: MutableCollection<String>,
+        outKeywords: MutableCollection<String>,
+        outThirdPartyDomains: MutableCollection<String>?,
+        outThirdPartyKeywords: MutableCollection<String>?,
+        outExceptionDomains: MutableCollection<String>?,
+        outExceptionKeywords: MutableCollection<String>?
+    ) {
+        val preTrim = rawLine.trim()
+        // Fast-path skip comments, metadata, and cosmetic rules before allocating lowercase strings.
+        if (preTrim.isEmpty() ||
+            preTrim[0] == '!' ||
+            preTrim[0] == '[' ||
+            preTrim.contains("##") ||
+            preTrim.contains("#@#") ||
+            preTrim.contains("#?#")
         ) {
             return
         }
 
-        // Strip Adblock Plus filter options (e.g. $third-party,script)
+        var trimmed = preTrim.lowercase(Locale.ROOT)
+        val isException = trimmed.startsWith("@@")
+        if (isException) {
+            if (outExceptionDomains == null && outExceptionKeywords == null) return
+            trimmed = trimmed.substring(2).trim()
+            if (trimmed.isEmpty()) return
+        }
+
+        var isThirdPartyOnly = false
         val dollarIdx = trimmed.indexOf('$')
+        if (dollarIdx >= 0) {
+            val options = trimmed.substring(dollarIdx + 1)
+            if (options.contains("removeparam") ||
+                options.contains("badfilter") ||
+                options.contains("csp") ||
+                options.contains("redirect") ||
+                options.contains("replace") ||
+                options.contains("hls") ||
+                options.contains("jsonprune") ||
+                options.contains("cookie") ||
+                options.contains("header") ||
+                options.contains("stealth") ||
+                options.contains("permissions") ||
+                options.contains("referrerpolicy") ||
+                options.contains("elemhide") ||
+                options.contains("generichide") ||
+                options.contains("specifichide") ||
+                options.contains("document") ||
+                options.contains("popup") ||
+                options.contains("domain=")
+            ) {
+                return
+            }
+            var start = 0
+            val optLen = options.length
+            while (start <= optLen) {
+                val comma = options.indexOf(',', start)
+                val end = if (comma < 0) optLen else comma
+                var s = start
+                var e = end
+                while (s < e && options[s] <= ' ') s++
+                while (e > s && options[e - 1] <= ' ') e--
+                val tokLen = e - s
+                when {
+                    tokLen == 11 && options.regionMatches(s, "third-party", 0, 11) -> isThirdPartyOnly = true
+                    tokLen == 2 && options.regionMatches(s, "3p", 0, 2) -> isThirdPartyOnly = true
+                    tokLen == 12 && options.regionMatches(s, "~third-party", 0, 12) -> return
+                    tokLen == 11 && options.regionMatches(s, "first-party", 0, 11) -> return
+                    tokLen == 2 && options.regionMatches(s, "1p", 0, 2) -> return
+                }
+                if (comma < 0) break
+                start = comma + 1
+            }
+        }
         val rule = (if (dollarIdx >= 0) trimmed.substring(0, dollarIdx) else trimmed).trim()
         if (rule.isEmpty()) return
+
+        if (rule[0] == '/' && rule[rule.length - 1] == '/' && rule.length > 2) {
+            return
+        }
+
+        val targetDomains = when {
+            isException -> outExceptionDomains ?: return
+            isThirdPartyOnly && outThirdPartyDomains != null -> outThirdPartyDomains
+            else -> outDomains
+        }
+        val targetKeywords = when {
+            isException -> outExceptionKeywords ?: return
+            isThirdPartyOnly && outThirdPartyKeywords != null -> outThirdPartyKeywords
+            else -> outKeywords
+        }
 
         if (rule.startsWith("||")) {
             val body = rule.substring(2).trimEnd('^')
             if (body.isEmpty()) return
-            val sepIdx = body.indexOfFirst { it == '^' || it == '/' || it == '*' }
-            if (sepIdx < 0) {
-                outDomains.add(body)
-            } else if (sepIdx > 0) {
-                val cleanSub = body.replace("^", "").trimEnd('*')
-                if (cleanSub.length >= 3) outKeywords.add(cleanSub)
+            var sepIdx = -1
+            for (i in body.indices) {
+                val c = body[i]
+                if (c == '^' || c == '/' || c == '*') {
+                    sepIdx = i
+                    break
+                }
             }
-        } else if (rule.startsWith("|") && rule.endsWith("|") && rule.length > 2) {
+            if (sepIdx < 0) {
+                targetDomains.add(body)
+            } else if (sepIdx > 0) {
+                val cleanSub = (if (body.indexOf('^') >= 0) body.replace("^", "") else body).trimEnd('*')
+                if (cleanSub.length >= 3) targetKeywords.add(cleanSub)
+            }
+        } else if (rule[0] == '|' && rule[rule.length - 1] == '|' && rule.length > 2 && !isException) {
             outExacts.add(rule.substring(1, rule.length - 1))
         } else {
-            val cleanKeyword = rule.replace("^", "").trim('*')
+            val cleanKeyword = (if (rule.indexOf('^') >= 0) rule.replace("^", "") else rule).trim('*')
             if (cleanKeyword.length >= 3) {
-                outKeywords.add(cleanKeyword)
+                targetKeywords.add(cleanKeyword)
             }
         }
+    }
+
+    private fun hostMatchesArray(host: String, sortedDomains: Array<String>): Boolean {
+        if (host.isEmpty() || sortedDomains.isEmpty()) return false
+        var currentHost = host
+        while (currentHost.isNotEmpty()) {
+            if (Arrays.binarySearch(sortedDomains, currentHost) >= 0) return true
+            val dotIdx = currentHost.indexOf('.')
+            if (dotIdx in 0 until currentHost.length - 1) {
+                currentHost = currentHost.substring(dotIdx + 1)
+            } else {
+                break
+            }
+        }
+        return false
     }
 
     private fun hostMatchesSet(host: String, domainSet: Set<String>): Boolean {
@@ -889,59 +1366,110 @@ object AdBlockManager {
         return false
     }
 
-    internal fun matchesAnyRule(url: String, customFiltersText: String = ""): Boolean {
+    private fun matchesException(ruleSet: ParsedRuleSet, host: String, lowerUrl: String): Boolean {
+        if (hostMatchesArray(host, ruleSet.exceptionDomains)) return true
+        for (kw in ruleSet.exceptionKeywords) {
+            if (lowerUrl.contains(kw)) return true
+        }
+        return false
+    }
+
+    private fun matchesBlock(
+        ruleSet: ParsedRuleSet,
+        host: String,
+        lowerUrl: String,
+        isThirdParty: Boolean?
+    ): Boolean {
+        if ((ruleSet.exacts.isNotEmpty() && Arrays.binarySearch(ruleSet.exacts, lowerUrl) >= 0) ||
+            hostMatchesArray(host, ruleSet.domains)
+        ) {
+            return true
+        }
+        if (isThirdParty != false) {
+            if (hostMatchesArray(host, ruleSet.thirdPartyDomains)) return true
+            for (kw in ruleSet.thirdPartyKeywords) {
+                if (lowerUrl.contains(kw)) return true
+            }
+        }
+        for (kw in ruleSet.keywords) {
+            if (lowerUrl.contains(kw)) return true
+        }
+        return false
+    }
+
+    internal fun matchesAnyRule(
+        url: String,
+        customFiltersText: String = "",
+        pageUrl: String? = null
+    ): Boolean {
         if (url.startsWith("about:") || url.startsWith("file:") || url.startsWith("chrome:") || url.startsWith("javascript:") || url.startsWith("data:")) {
             return false
         }
 
         val lowerUrl = url.lowercase(Locale.ROOT)
         val host = extractHost(url)
-
-        // 1. Custom filters check
-        if (customFiltersText.isNotEmpty()) {
-            val customDomains = HashSet<String>()
-            val customExacts = HashSet<String>()
-            val customKeywords = ArrayList<String>()
-            for (line in customFiltersText.lines()) {
-                parseFilterRule(line, customDomains, customExacts, customKeywords)
-            }
-            if (customExacts.contains(lowerUrl) || hostMatchesSet(host, customDomains)) {
-                return true
-            }
-            for (kw in customKeywords) {
-                if (lowerUrl.contains(kw)) return true
-            }
+        val isThirdParty = if (!pageUrl.isNullOrBlank()) {
+            isThirdPartyRequest(host, extractHost(pageUrl))
+        } else {
+            null
         }
 
-        // 2. Built-in fast domains check
+        val effectiveCustom = if (customFiltersText.isNotEmpty()) {
+            if (customFiltersText == customFilterTextCached) {
+                customRuleSet
+            } else {
+                parseRuleLines(customFiltersText.lineSequence())
+            }
+        } else {
+            null
+        }
+
+        // 1. Honor @@ exception rules from custom filters and subscriptions before blocking
+        if (effectiveCustom != null && matchesException(effectiveCustom, host, lowerUrl)) {
+            return false
+        }
+        if (matchesException(subRuleSet, host, lowerUrl)) {
+            return false
+        }
+
+        // 2. Custom filter blocks
+        if (effectiveCustom != null && matchesBlock(effectiveCustom, host, lowerUrl, isThirdParty)) {
+            return true
+        }
+
+        // 3. Built-in fast domains check
         if (hostMatchesSet(host, BUILTIN_AD_DOMAINS)) {
             return true
         }
 
-        // 3. Built-in fast keywords check
+        // 4. Built-in fast keywords check
         for (kw in BUILTIN_AD_KEYWORDS) {
             if (lowerUrl.contains(kw)) return true
         }
 
-        // 4. Subscriptions check
-        if (subExactUrls.contains(lowerUrl) || hostMatchesSet(host, subBlockedDomains)) {
-            return true
-        }
-
-        for (keyword in subKeywords) {
-            if (lowerUrl.contains(keyword)) return true
-        }
-
-        return false
+        // 5. Subscriptions check
+        return matchesBlock(subRuleSet, host, lowerUrl, isThirdParty)
     }
 
     fun shouldBlock(context: Context, url: String): Boolean {
+        return shouldBlock(context, url, pageUrl = null, recordStats = true)
+    }
+
+    fun shouldBlock(
+        context: Context,
+        url: String,
+        pageUrl: String? = null,
+        recordStats: Boolean = true
+    ): Boolean {
         if (!isAdBlockEnabled(context)) return false
         if (!isRulesLoaded) {
             loadActiveRules(context)
         }
-        if (matchesAnyRule(url, getCustomFilters(context))) {
-            recordBlockedAd(context, estimateBlockedBytes(url.lowercase(Locale.ROOT)))
+        val customText = customFilterTextCached ?: getCustomFilters(context).also { updateCustomFilterCache(it) }
+        if (matchesAnyRule(url, customText, pageUrl)) {
+            if (recordStats) {
+                recordBlockedAd(context, estimateBlockedBytes(url.lowercase(Locale.ROOT)))
+            }
             return true
         }
         return false

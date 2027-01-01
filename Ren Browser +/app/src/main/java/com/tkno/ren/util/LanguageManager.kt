@@ -9,13 +9,18 @@ import android.net.NetworkCapabilities
 import android.view.View
 import androidx.core.os.ConfigurationCompat
 import androidx.core.text.TextUtilsCompat
+import com.tkno.ren.BuildConfig
 import com.tkno.ren.R
+import com.tkno.ren.rentor.RenTorEngine
+import com.tkno.ren.rentor.RenTorHttpClient
+import com.tkno.ren.rentor.RenTorManager
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -45,8 +50,30 @@ data class CustomLanguage(
 )
 
 object LanguageManager {
+    private const val MAX_LANG_PACK_BYTES = 2 * 1024 * 1024 // 2 MB
+    private const val MAX_REDIRECTS = 3
+    private val SAFE_LANG_CODE_REGEX = Regex("^[a-zA-Z0-9_+-]{2,20}$")
+    private val customLanguageCache = ConcurrentHashMap<String, CustomLanguage>()
+
     // Official GitHub raw base URL for Ren Browser language packs
-    var GITHUB_BASE_URL: String = "https://raw.githubusercontent.com/hamzabellouch/language/main/Ren%20Browser"
+    val GITHUB_BASE_URL: String = "https://raw.githubusercontent.com/hamzabellouch/language/main/Ren%20Browser"
+
+    internal fun isValidLangCode(code: String): Boolean {
+        return SAFE_LANG_CODE_REGEX.matches(code) && !code.contains("..")
+    }
+
+    private fun resolveLanguageFile(context: Context, code: String): File? {
+        if (!isValidLangCode(code)) return null
+        val dir = getLanguagesDir(context)
+        val file = File(dir, "$code.json")
+        return try {
+            val dirCanon = dir.canonicalPath
+            val fileCanon = file.canonicalPath
+            if (fileCanon.startsWith(dirCanon + File.separator)) file else null
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     val builtInLanguages: List<BuiltInLanguage> = listOf(
         BuiltInLanguage("English", "en", Locale.ENGLISH),
@@ -106,12 +133,14 @@ object LanguageManager {
     }
 
     fun loadCustomLanguage(context: Context, code: String): CustomLanguage? {
-        val dir = getLanguagesDir(context)
-        val file = File(dir, "$code.json")
+        if (!isValidLangCode(code)) return null
+        customLanguageCache[code]?.let { return it }
+        val file = resolveLanguageFile(context, code) ?: return null
         if (!file.exists()) return null
         return try {
             val json = JSONObject(file.readText(Charsets.UTF_8))
             val langCode = json.optString("code", code)
+            if (!isValidLangCode(langCode)) return null
             val name = json.optString("name", langCode)
             val englishName = json.optString("english_name", name)
             val direction = json.optString("direction", "ltr")
@@ -124,7 +153,7 @@ object LanguageManager {
                     stringsMap[key] = stringsObj.optString(key, "")
                 }
             }
-            CustomLanguage(
+            val loaded = CustomLanguage(
                 code = langCode,
                 name = name,
                 englishName = englishName,
@@ -132,6 +161,8 @@ object LanguageManager {
                 stringCount = stringsMap.size,
                 strings = stringsMap
             )
+            customLanguageCache[code] = loaded
+            loaded
         } catch (_: Exception) {
             null
         }
@@ -140,7 +171,8 @@ object LanguageManager {
     fun saveCustomLanguage(context: Context, jsonString: String): CustomLanguage? {
         return try {
             val json = JSONObject(jsonString)
-            val code = json.getString("code")
+            val code = json.getString("code").trim()
+            val file = resolveLanguageFile(context, code) ?: return null
             val name = json.optString("name", code)
             val englishName = json.optString("english_name", name)
             val direction = json.optString("direction", "ltr")
@@ -154,11 +186,9 @@ object LanguageManager {
                 }
             }
 
-            val dir = getLanguagesDir(context)
-            val file = File(dir, "$code.json")
             file.writeText(jsonString, Charsets.UTF_8)
 
-            CustomLanguage(
+            val saved = CustomLanguage(
                 code = code,
                 name = name,
                 englishName = englishName,
@@ -166,15 +196,18 @@ object LanguageManager {
                 stringCount = stringsMap.size,
                 strings = stringsMap
             )
+            customLanguageCache[code] = saved
+            saved
         } catch (_: Exception) {
             null
         }
     }
 
     fun deleteCustomLanguage(context: Context, code: String): Boolean {
-        val dir = getLanguagesDir(context)
-        val file = File(dir, "$code.json")
+        if (!isValidLangCode(code)) return false
+        val file = resolveLanguageFile(context, code) ?: return false
         val deleted = if (file.exists()) file.delete() else false
+        customLanguageCache.remove(code)
 
         // If active language was this deleted language, reset to system
         val prefs = context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE)
@@ -185,27 +218,116 @@ object LanguageManager {
         return deleted
     }
 
-    private fun httpGet(urlString: String): String {
-        val url = URL(urlString)
-        val conn = url.openConnection() as HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 10000
-        conn.readTimeout = 15000
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty("User-Agent", "RenBrowser/1.0")
-        val responseCode = conn.responseCode
-        if (responseCode in 200..299) {
-            return BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-        } else {
-            throw java.io.IOException("HTTP error $responseCode: ${conn.responseMessage}")
+    private fun httpGet(urlString: String, context: Context? = null): String {
+        val useTor = BuildConfig.HAS_TOR && context != null && RenTorManager.isTrafficLockedToTor(context)
+        if (useTor && (RenTorManager.isWaitingForTor(context) || !RenTorEngine.isConnected)) {
+            throw SecurityException("Tor is not connected; language download blocked to prevent IP leak")
         }
+        var currentUrl = urlString
+        var redirects = 0
+        while (redirects <= MAX_REDIRECTS) {
+            val url = URL(currentUrl)
+            if (!url.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("Only HTTPS URLs are allowed for language packs")
+            }
+            if (useTor) {
+                val safeCtx = context ?: throw SecurityException("Context required for Tor routing")
+                RenTorHttpClient.openGet(
+                    url = currentUrl,
+                    proxyHost = RenTorManager.getProxyHost(safeCtx),
+                    proxyPort = RenTorManager.getProxyPort(safeCtx),
+                    headers = mapOf("User-Agent" to "RenBrowser/1.0"),
+                    connectTimeoutMs = 15000,
+                    readTimeoutMs = 20000
+                ).use { resp ->
+                    val responseCode = resp.statusCode
+                    if (responseCode == HttpURLConnection.HTTP_MOVED_PERM ||
+                        responseCode == HttpURLConnection.HTTP_MOVED_TEMP ||
+                        responseCode == HttpURLConnection.HTTP_SEE_OTHER ||
+                        responseCode == 307 || responseCode == 308
+                    ) {
+                        val loc = resp.header("location")
+                            ?: throw java.io.IOException("Redirect without Location header")
+                        val nextUrl = URL(url, loc).toString()
+                        if (!nextUrl.startsWith("https://", ignoreCase = true)) {
+                            throw SecurityException("Blocked redirect to non-HTTPS URL")
+                        }
+                        currentUrl = nextUrl
+                        redirects++
+                        return@use
+                    }
+                    if (responseCode !in 200..299) {
+                        throw java.io.IOException("HTTP error $responseCode")
+                    }
+                    return BufferedReader(InputStreamReader(resp.bodyStream, Charsets.UTF_8)).use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(4096)
+                        while (true) {
+                            val read = reader.read(buf)
+                            if (read == -1) break
+                            if (sb.length + read > MAX_LANG_PACK_BYTES) {
+                                throw java.io.IOException("Language pack exceeds maximum allowed size")
+                            }
+                            sb.append(buf, 0, read)
+                        }
+                        sb.toString()
+                    }
+                }
+                continue
+            }
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10000
+                    readTimeout = 15000
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "RenBrowser/1.0")
+                }
+                val responseCode = conn.responseCode
+                if (responseCode == HttpURLConnection.HTTP_MOVED_PERM ||
+                    responseCode == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    responseCode == HttpURLConnection.HTTP_SEE_OTHER ||
+                    responseCode == 307 || responseCode == 308
+                ) {
+                    val loc = conn.getHeaderField("Location")
+                        ?: throw java.io.IOException("Redirect without Location header")
+                    val nextUrl = URL(url, loc).toString()
+                    if (!nextUrl.startsWith("https://", ignoreCase = true)) {
+                        throw SecurityException("Blocked redirect to non-HTTPS URL")
+                    }
+                    currentUrl = nextUrl
+                    redirects++
+                    continue
+                }
+                if (responseCode !in 200..299) {
+                    throw java.io.IOException("HTTP error $responseCode: ${conn.responseMessage}")
+                }
+                return BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                    val sb = StringBuilder()
+                    val buf = CharArray(4096)
+                    while (true) {
+                        val read = reader.read(buf)
+                        if (read == -1) break
+                        if (sb.length + read > MAX_LANG_PACK_BYTES) {
+                            throw java.io.IOException("Language pack exceeds maximum allowed size")
+                        }
+                        sb.append(buf, 0, read)
+                    }
+                    sb.toString()
+                }
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        throw java.io.IOException("Too many redirects")
     }
 
-    suspend fun fetchRemoteLanguages(repoBaseUrl: String? = null): Result<List<RemoteLanguageItem>> = withContext(Dispatchers.IO) {
+    suspend fun fetchRemoteLanguages(repoBaseUrl: String? = null, context: Context? = null): Result<List<RemoteLanguageItem>> = withContext(Dispatchers.IO) {
         val base = (repoBaseUrl ?: GITHUB_BASE_URL).trimEnd('/')
         val url = "$base/languages_index.json"
         try {
-            val body = httpGet(url)
+            val body = httpGet(url, context)
             val root = JSONObject(body)
             val array = root.getJSONArray("languages")
             val resultList = mutableListOf<RemoteLanguageItem>()
@@ -241,9 +363,12 @@ object LanguageManager {
     ): Result<CustomLanguage> = withContext(Dispatchers.IO) {
         val base = (repoBaseUrl ?: GITHUB_BASE_URL).trimEnd('/')
         val relativeFile = item.file.trimStart('/')
+        if (relativeFile.contains("..") || relativeFile.contains("\\") || !isValidLangCode(item.code)) {
+            return@withContext Result.failure(SecurityException("Invalid language pack metadata"))
+        }
         val url = "$base/$relativeFile"
         try {
-            val body = httpGet(url)
+            val body = httpGet(url, context)
             val customLang = saveCustomLanguage(context, body)
                 ?: return@withContext Result.failure(Exception("Invalid language format"))
             Result.success(customLang)
@@ -446,7 +571,8 @@ class DynamicResources(
             val entryName = baseResources.getResourceEntryName(id)
             val custom = customStrings[entryName]
             if (!custom.isNullOrEmpty()) {
-                return String.format(custom, *formatArgs)
+                return runCatching { String.format(custom, *formatArgs) }
+                    .getOrElse { baseResources.getString(id, *formatArgs) }
             }
         } catch (_: Exception) {}
         return baseResources.getString(id, *formatArgs)

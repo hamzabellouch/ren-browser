@@ -13,3 +13,27 @@ captures/
 *.aab
 release/
 *.log
+
+# Signing keys & certificates
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+id_rsa*
+
+# Local configs, secrets & databases
+.env
+.env.*
+google-services.json
+secrets.*
+credentials.*
+config.local.*
+*.sqlite*
+*.db
+
+# Unintended archives
+*.zip
+*.crx
+*.xpi

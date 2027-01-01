@@ -2,6 +2,8 @@ package com.tkno.ren.util
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.tkno.ren.BuildConfig
+import com.tkno.ren.rentor.RenTorManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -24,8 +26,10 @@ object SearchSuggestionManager {
     const val PREFS_NAME = "ren_browser_search_prefs"
     const val KEY_SEARCH_SUGGESTIONS_ENABLED = "search_suggestions_enabled"
 
-    private const val CONNECT_TIMEOUT_MS = 1500
-    private const val READ_TIMEOUT_MS = 1500
+    private const val CONNECT_TIMEOUT_MS = 4000
+    private const val READ_TIMEOUT_MS = 4000
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024 // 1 MB
+    private const val MAX_REDIRECTS = 3
     private const val CACHE_MAX_ENTRIES = 150
     private const val CACHE_TTL_MS = 5 * 60 * 1000L // 5 minutes
 
@@ -90,8 +94,14 @@ object SearchSuggestionManager {
         context: Context,
         query: String,
         engineId: String? = null,
-        maxSuggestions: Int = 10
+        maxSuggestions: Int = 10,
+        isIncognito: Boolean = false,
+        isSandbox: Boolean = false
     ): List<String> = withContext(Dispatchers.IO) {
+        if (isIncognito || isSandbox || (BuildConfig.HAS_TOR && RenTorManager.isTrafficLockedToTor(context))) {
+            return@withContext emptyList()
+        }
+
         val trimmedQuery = query.trim()
         if (trimmedQuery.isEmpty()) {
             return@withContext emptyList()
@@ -128,12 +138,17 @@ object SearchSuggestionManager {
         query: String,
         engineId: String? = null,
         debounceMs: Long = 180L,
-        maxSuggestions: Int = 10
+        maxSuggestions: Int = 10,
+        isIncognito: Boolean = false,
+        isSandbox: Boolean = false
     ): List<String> {
+        if (isIncognito || isSandbox || (BuildConfig.HAS_TOR && RenTorManager.isTrafficLockedToTor(context))) {
+            return emptyList()
+        }
         if (debounceMs > 0) {
             delay(debounceMs)
         }
-        return getSuggestions(context, query, engineId, maxSuggestions)
+        return getSuggestions(context, query, engineId, maxSuggestions, isIncognito, isSandbox)
     }
 
     /**
@@ -143,8 +158,13 @@ object SearchSuggestionManager {
         context: Context,
         query: String,
         engineId: String? = null,
-        maxSuggestions: Int = 10
+        maxSuggestions: Int = 10,
+        isIncognito: Boolean = false,
+        isSandbox: Boolean = false
     ): List<String> {
+        if (isIncognito || isSandbox || (BuildConfig.HAS_TOR && RenTorManager.isTrafficLockedToTor(context))) {
+            return emptyList()
+        }
         val trimmedQuery = query.trim()
         if (trimmedQuery.isEmpty() || !isSearchSuggestionsEnabled(context)) {
             return emptyList()
@@ -182,37 +202,74 @@ object SearchSuggestionManager {
 
     private fun fetchFromNetwork(engineId: String, query: String, maxSuggestions: Int): List<String> {
         val suggestionUrl = buildSuggestionUrl(engineId, query) ?: return emptyList()
-        var connection: HttpURLConnection? = null
-        return try {
-            val url = URL(suggestionUrl)
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                useCaches = false
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
-                setRequestProperty("Accept", "application/json, text/plain, */*")
-                setRequestProperty("Accept-Charset", "UTF-8")
-            }
-
-            val responseCode = connection.responseCode
-            if (responseCode != HttpURLConnection.HTTP_OK) {
+        var currentUrl = suggestionUrl
+        var redirects = 0
+        while (redirects <= MAX_REDIRECTS) {
+            val url = try {
+                URL(currentUrl)
+            } catch (_: Exception) {
                 return emptyList()
             }
-
-            val responseBody = connection.inputStream.bufferedReader().use(BufferedReader::readText)
-            parseSuggestions(engineId, responseBody, maxSuggestions)
-        } catch (e: Exception) {
-            // Protect against network issues, DNS errors, or timeouts without crashing
-            emptyList()
-        } finally {
+            if (!url.protocol.equals("https", ignoreCase = true)) {
+                return emptyList()
+            }
+            var connection: HttpURLConnection? = null
             try {
-                connection?.disconnect()
-            } catch (e: Exception) {
-                // Ignore disconnect errors
+                connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    useCaches = false
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                    setRequestProperty("Accept", "application/json, text/plain, */*")
+                    setRequestProperty("Accept-Charset", "UTF-8")
+                }
+
+                val responseCode = connection.responseCode
+                if (responseCode == HttpURLConnection.HTTP_MOVED_PERM ||
+                    responseCode == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    responseCode == HttpURLConnection.HTTP_SEE_OTHER ||
+                    responseCode == 307 || responseCode == 308
+                ) {
+                    val loc = connection.getHeaderField("Location") ?: return emptyList()
+                    val nextUrl = try {
+                        URL(url, loc).toString()
+                    } catch (_: Exception) {
+                        return emptyList()
+                    }
+                    if (!nextUrl.startsWith("https://", ignoreCase = true)) return emptyList()
+                    currentUrl = nextUrl
+                    redirects++
+                    continue
+                }
+                if (responseCode != HttpURLConnection.HTTP_OK) {
+                    return emptyList()
+                }
+
+                val responseBody = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val sb = StringBuilder()
+                    val buf = CharArray(4096)
+                    while (true) {
+                        val read = reader.read(buf)
+                        if (read == -1) break
+                        if (sb.length + read > MAX_RESPONSE_BYTES) return emptyList()
+                        sb.append(buf, 0, read)
+                    }
+                    sb.toString()
+                }
+                return parseSuggestions(engineId, responseBody, maxSuggestions)
+            } catch (_: Exception) {
+                return emptyList()
+            } finally {
+                try {
+                    connection?.disconnect()
+                } catch (_: Exception) {
+                    // Ignore disconnect errors
+                }
             }
         }
+        return emptyList()
     }
 
     /**
@@ -234,8 +291,8 @@ object SearchSuggestionManager {
             "ecosia" -> "https://ac.ecosia.org/autocomplete?q=$encodedQuery"
             "yahoo" -> "https://search.yahoo.com/sugg/gflx?output=json&command=$encodedQuery"
             "startpage" -> "https://startpage.com/suggestions?q=$encodedQuery"
-            "baidu" -> "https://suggestion.baidu.com/su?wd=$encodedQuery"
-            "yandex" -> "https://suggest.yandex.com/suggest-ya.cgi?part=$encodedQuery"
+            "baidu" -> "https://suggestion.baidu.com/su?wd=$encodedQuery&action=opensearch"
+            "yandex" -> "https://suggest.yandex.com/suggest-ya.cgi?v=4&part=$encodedQuery"
             else -> "https://suggestqueries.google.com/complete/search?client=chrome&q=$encodedQuery"
         }
     }

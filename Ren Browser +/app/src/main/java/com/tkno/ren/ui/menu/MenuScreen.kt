@@ -7,13 +7,25 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,21 +38,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.ContactSupport
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VolunteerActivism
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cancel
@@ -65,13 +79,12 @@ import com.tkno.ren.ui.sandbox.SandboxIcon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.ProvideTextStyle
@@ -87,11 +100,15 @@ import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +124,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -115,12 +133,19 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.tkno.ren.R
 import com.tkno.ren.ui.components.CustomIcons
 import com.tkno.ren.ui.components.Report
@@ -230,62 +255,6 @@ public val Dashboard2: ImageVector
 
 private var _dashboard2: ImageVector? = null
 
-public val StarIcon: ImageVector
-    get() {
-        if (_starIcon != null) {
-            return _starIcon!!
-        }
-        _starIcon = ImageVector.Builder(
-            name = "star",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            path(
-                fill = SolidColor(Color.Black),
-                fillAlpha = 1f,
-                stroke = null,
-                strokeAlpha = 1f,
-                strokeLineWidth = 1f,
-                strokeLineCap = StrokeCap.Butt,
-                strokeLineJoin = StrokeJoin.Bevel,
-                strokeLineMiter = 1f,
-                pathFillType = PathFillType.NonZero,
-            ) {
-                moveTo(8.85f, 16.83f)
-                lineTo(12f, 14.93f)
-                lineToRelative(3.15f, 1.93f)
-                lineToRelative(-0.82f, -3.6f)
-                lineToRelative(2.78f, -2.4f)
-                lineTo(13.45f, 10.52f)
-                lineTo(12f, 7.13f)
-                lineTo(10.55f, 10.5f)
-                lineTo(6.9f, 10.83f)
-                lineToRelative(2.78f, 2.43f)
-                lineTo(8.85f, 16.83f)
-                close()
-                moveTo(5.83f, 21f)
-                lineTo(7.45f, 13.98f)
-                lineTo(2f, 9.25f)
-                lineTo(9.2f, 8.63f)
-                lineTo(12f, 2f)
-                lineToRelative(2.8f, 6.63f)
-                lineTo(22f, 9.25f)
-                lineToRelative(-5.45f, 4.72f)
-                lineTo(18.18f, 21f)
-                lineTo(12f, 17.27f)
-                lineTo(5.83f, 21f)
-                close()
-                moveTo(12f, 12.25f)
-                close()
-            }
-        }.build()
-        return _starIcon!!
-    }
-
-private var _starIcon: ImageVector? = null
-
 enum class MenuSubScreen {
     Main, 
     Settings, 
@@ -301,6 +270,23 @@ enum class MenuSubScreen {
 fun MainMenuList(
     onNavigateTo: (MenuSubScreen) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    var pendingSubScreen by remember { mutableStateOf<MenuSubScreen?>(null) }
+    var navigationJob by remember { mutableStateOf<Job?>(null) }
+
+    val navigateWithCapsule: (MenuSubScreen) -> Unit = { target ->
+        navigationJob?.cancel()
+        navigationJob = scope.launch {
+            try {
+                pendingSubScreen = target
+                delay(400)
+                onNavigateTo(target)
+            } finally {
+                pendingSubScreen = null
+            }
+        }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
@@ -331,54 +317,164 @@ fun MainMenuList(
         ) {
             Spacer(Modifier.height(8.dp))
 
-            // عناصر وخيارات القائمة
             ProvideTextStyle(MaterialTheme.typography.labelLarge) {
-                // 1. خيار الإعدادات (Settings)
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.settings)) },
-                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                    onClick = { onNavigateTo(MenuSubScreen.Settings) },
-                    selected = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val settingsSelected = pendingSubScreen == MenuSubScreen.Settings
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.settings)) },
+                        icon = {
+                            Icon(
+                                if (settingsSelected) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.Settings) },
+                        selected = settingsSelected,
+                    )
 
-                // 2. خيار الدعم (Sponsor)
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.sponsor)) },
-                    icon = { Icon(Icons.Outlined.VolunteerActivism, contentDescription = null) },
-                    onClick = { onNavigateTo(MenuSubScreen.Sponsor) },
-                    selected = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                )
+                    val sponsorSelected = pendingSubScreen == MenuSubScreen.Sponsor
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.sponsor)) },
+                        icon = {
+                            Icon(
+                                if (sponsorSelected) Icons.Filled.VolunteerActivism
+                                else Icons.Outlined.VolunteerActivism,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.Sponsor) },
+                        selected = sponsorSelected,
+                    )
 
-                // 3. خيار حل المشاكل (Troubleshooting)
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.trouble_shooting)) },
-                    icon = { Icon(Icons.Outlined.BugReport, contentDescription = null) },
-                    onClick = { onNavigateTo(MenuSubScreen.Troubleshooting) },
-                    selected = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                )
+                    val troubleshootingSelected = pendingSubScreen == MenuSubScreen.Troubleshooting
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.trouble_shooting)) },
+                        icon = {
+                            Icon(
+                                if (troubleshootingSelected) Icons.Filled.BugReport
+                                else Icons.Outlined.BugReport,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.Troubleshooting) },
+                        selected = troubleshootingSelected,
+                    )
 
-                // 4. خيار حول التطبيق (About)
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.about)) },
-                    icon = { Icon(Icons.Outlined.Info, contentDescription = null) },
-                    onClick = { onNavigateTo(MenuSubScreen.About) },
-                    selected = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                )
+                    val aboutSelected = pendingSubScreen == MenuSubScreen.About
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.about)) },
+                        icon = {
+                            Icon(
+                                if (aboutSelected) Icons.Filled.Info else Icons.Outlined.Info,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.About) },
+                        selected = aboutSelected,
+                    )
+                }
             }
 
             Spacer(Modifier.height(84.dp))
+        }
+    }
+}
+
+@Composable
+private fun CapsuleNavigationDrawerItem(
+    label: @Composable () -> Unit,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val expansionFraction by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "capsuleExpansion",
+    )
+    val capsuleColor by animateColorAsState(
+        targetValue =
+            if (selected) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerHigh,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "capsuleColor",
+    )
+    val iconColor by animateColorAsState(
+        targetValue =
+            if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "iconColor",
+    )
+    val labelColor by animateColorAsState(
+        targetValue =
+            if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "labelColor",
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Layout(
+        content = {
+            Box(modifier = Modifier.clip(CircleShape).background(capsuleColor))
+            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                CompositionLocalProvider(LocalContentColor provides iconColor) { icon() }
+            }
+            Box(contentAlignment = Alignment.CenterStart) {
+                CompositionLocalProvider(LocalContentColor provides labelColor) { label() }
+            }
+        },
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clip(CircleShape)
+                .semantics { this.selected = selected }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Tab,
+                    onClick = onClick,
+                ),
+    ) { measurables, constraints ->
+        val totalWidth = constraints.maxWidth
+        val totalHeight = constraints.maxHeight
+        val startPadding = 16.dp.roundToPx()
+        val iconLabelGap = 12.dp.roundToPx()
+        val endCapsulePadding = 16.dp.roundToPx()
+        val endPadding = 24.dp.roundToPx()
+
+        val iconPlaceable = measurables[1].measure(Constraints())
+        val labelStartOffset = startPadding + iconPlaceable.width + iconLabelGap
+        val labelMaxWidth = (totalWidth - labelStartOffset - endPadding).coerceAtLeast(0)
+        val labelPlaceable = measurables[2].measure(Constraints(maxWidth = labelMaxWidth))
+
+        val unselectedStart = 0
+        val unselectedEnd =
+            (labelStartOffset + labelPlaceable.width + endCapsulePadding).coerceAtMost(totalWidth)
+
+        val capsuleStart = lerp(unselectedStart, 0, expansionFraction)
+        val capsuleEnd = lerp(unselectedEnd, totalWidth, expansionFraction)
+        val capsuleWidth = (capsuleEnd - capsuleStart).coerceAtLeast(0)
+
+        val capsulePlaceable =
+            measurables[0].measure(Constraints.fixed(width = capsuleWidth, height = totalHeight))
+
+        layout(totalWidth, totalHeight) {
+            capsulePlaceable.placeRelative(x = capsuleStart, y = 0)
+            iconPlaceable.placeRelative(
+                x = startPadding,
+                y = (totalHeight - iconPlaceable.height) / 2,
+            )
+            labelPlaceable.placeRelative(
+                x = labelStartOffset,
+                y = (totalHeight - labelPlaceable.height) / 2,
+            )
         }
     }
 }
@@ -549,6 +645,20 @@ fun SponsorsPage(onNavigateBack: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val resources = LocalResources.current
+    val coroutineScope = rememberCoroutineScope()
+    var isStarred by remember { mutableStateOf(false) }
+    var isTransforming by remember { mutableStateOf(false) }
+
+    val containerColor by animateColorAsState(
+        targetValue = if (isStarred) Color(0xFFFFC107) else MaterialTheme.colorScheme.primary,
+        animationSpec = tween(durationMillis = 400),
+        label = "capsuleContainerColor",
+    )
+    val buttonContentColor by animateColorAsState(
+        targetValue = if (isStarred) Color(0xFF212121) else MaterialTheme.colorScheme.onPrimary,
+        animationSpec = tween(durationMillis = 400),
+        label = "capsuleContentColor",
+    )
 
     Scaffold(
         modifier = Modifier
@@ -567,111 +677,126 @@ fun SponsorsPage(onNavigateBack: () -> Unit) {
                     },
                     navigationIcon = { BackButton { onNavigateBack() } },
                     scrollBehavior = scrollBehavior,
+                    expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + 24.dp,
                 )
             }
         },
         content = { values ->
-            LazyVerticalGrid(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                columns = GridCells.Fixed(12),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = values,
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        top = values.calculateTopPadding(),
+                        bottom = values.calculateBottomPadding() + 84.dp
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Surface(
-                        shape = CardDefaults.shape,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth()
                     ) {
-                        Column(
+                        Text(
                             modifier = Modifier
-                                .padding(12.dp)
+                                .padding(bottom = 8.dp)
+                                .align(Alignment.CenterHorizontally),
+                            text = stringResource(id = R.string.msg_from_developer),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+
+                        Row(
+                            modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.Bottom,
                         ) {
-                            // عنوان الرسالة العلوية
-                            Text(
+                            Image(
+                                painter = painterResource(id = R.drawable.developer_avatar),
+                                contentDescription = null,
                                 modifier = Modifier
-                                    .padding(bottom = 4.dp)
-                                    .align(Alignment.CenterHorizontally),
-                                text = stringResource(id = R.string.msg_from_developer),
-                                style = MaterialTheme.typography.labelLarge,
+                                    .size(48.dp)
+                                    .aspectRatio(1f, true)
+                                    .clip(CircleShape),
+                                contentScale = ContentScale.Crop,
                             )
-
-                            // صف يحتوي على صورة المطور + فقاعات الرسائل
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                verticalAlignment = Alignment.Bottom,
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.developer_avatar),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .aspectRatio(1f, true)
-                                        .clip(CircleShape),
-                                    contentScale = ContentScale.Crop,
+                            Column(modifier = Modifier.weight(1f)) {
+                                Conversation(
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                    text = stringResource(id = R.string.sponsor_msg),
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Conversation(
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                        text = stringResource(id = R.string.sponsor_msg),
-                                    )
-                                    Conversation(
-                                        modifier = Modifier,
-                                        text = stringResource(id = R.string.sponsor_msg2),
-                                    )
-                                }
+                                Conversation(
+                                    modifier = Modifier,
+                                    text = stringResource(id = R.string.sponsor_msg2),
+                                )
                             }
+                        }
 
-                            // زر الدعم (Sponsor Button)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.End,
+                        ) {
                             Button(
                                 onClick = {
-                                    Toast.makeText(
-                                        context,
-                                        resources.getString(R.string.sponsor_unavailable),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                                modifier = Modifier.align(Alignment.End),
-                            ) {
-                                Icon(
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(ButtonDefaults.IconSize),
-                                    imageVector = Icons.Outlined.VolunteerActivism,
-                                    contentDescription = null,
-                                )
-
-                                Text(text = stringResource(id = R.string.sponsor))
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // زر تقييم بنجمة على GitHub (Star Button)
-                            Button(
-                                onClick = {
-                                    uriHandler.openUri("https://github.com/hamzabellouch/ren-browser")
+                                    if (isStarred) {
+                                        uriHandler.openUri("https://github.com/hamzabellouch/ren-browser")
+                                    } else if (!isTransforming) {
+                                        isTransforming = true
+                                        Toast.makeText(
+                                            context,
+                                            resources.getString(R.string.sponsor_unavailable),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        coroutineScope.launch {
+                                            delay(2000L)
+                                            isStarred = true
+                                            isTransforming = false
+                                        }
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFFFC107),
-                                    contentColor = Color(0xFF212121),
+                                    containerColor = containerColor,
+                                    contentColor = buttonContentColor,
                                 ),
                                 contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                                modifier = Modifier.align(Alignment.End),
                             ) {
-                                Icon(
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(ButtonDefaults.IconSize),
-                                    imageVector = StarIcon,
-                                    contentDescription = null,
-                                )
-
-                                Text(text = stringResource(id = R.string.star))
+                                AnimatedContent(
+                                    targetState = isStarred,
+                                    transitionSpec = {
+                                        (fadeIn(animationSpec = tween(300)) +
+                                            slideInVertically(animationSpec = tween(300)) { height ->
+                                                height
+                                            })
+                                            .togetherWith(
+                                                fadeOut(animationSpec = tween(300)) +
+                                                    slideOutVertically(animationSpec = tween(300)) { height ->
+                                                        -height
+                                                    }
+                                            )
+                                    },
+                                    label = "sponsorStarTransition",
+                                ) { starred ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(ButtonDefaults.IconSize),
+                                            imageVector = if (starred) Icons.Outlined.StarBorder
+                                            else Icons.Outlined.VolunteerActivism,
+                                            contentDescription = null,
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                id = if (starred) R.string.star else R.string.sponsor
+                                            )
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -726,14 +851,25 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
     val telegramContainer = if (isDark) Color(0xFF0F2C3D) else Color(0xFFE8F5FA)
     val telegramContent = if (isDark) Color(0xFF52B6E9) else Color(0xFF24A1DE)
 
+    val githubContainer = if (isDark) Color(0xFF161B22) else Color(0xFFF0F2F5)
+    val githubContent = if (isDark) Color(0xFFF0F6FC) else Color(0xFF24292F)
+
+    val threadsContainer = if (isDark) Color(0xFF181818) else Color(0xFFF4F4F4)
+    val threadsContent = if (isDark) Color(0xFFFFFFFF) else Color(0xFF101010)
+
+    val githubIoContainer = if (isDark) Color(0xFF0A2628) else Color(0xFFE6F7F8)
+    val githubIoContent = if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
+
+    val googleContainer = if (isDark) Color(0xFF10263E) else Color(0xFFE8F0FE)
+    val googleContent = if (isDark) Color(0xFF669DF6) else Color(0xFF1A73E8)
+
     BasePreferencePage(
         title = stringResource(R.string.trouble_shooting),
         onBack = onNavigateBack,
     ) { padding ->
         LazyColumn(contentPadding = padding) {
-            // قسم بطاقات التواصل والتواصل الاجتماعي (11 بطاقة أفقية عبر HorizontalPager)
             item {
-                val pagerState = rememberPagerState(initialPage = 0) { 11 }
+                val pagerState = rememberPagerState(initialPage = 0) { 15 }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalPager(
                         state = pagerState,
@@ -746,7 +882,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 icon = Icons.Outlined.Email,
                                 containerColor = emailContainer,
                                 contentColor = emailContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(emailContent),
                             ) { showContactDialog = true }
 
                             1 -> PreferencesHintCard(
@@ -755,7 +891,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.whatsapp_desc),
                                 containerColor = whatsappContainer,
                                 contentColor = whatsappContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(whatsappContent),
                             ) { uriHandler.openUri("https://whatsapp.com/channel/0029Vb7MArw0LKZMpjjqOk2P") }
 
                             2 -> PreferencesHintCard(
@@ -764,7 +900,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.facebook_desc),
                                 containerColor = facebookContainer,
                                 contentColor = facebookContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(facebookContent),
                             ) { uriHandler.openUri("https://www.facebook.com/hamzabellouch0") }
 
                             3 -> PreferencesHintCard(
@@ -773,7 +909,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.instagram_desc),
                                 containerColor = instagramContainer,
                                 contentColor = instagramContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(instagramContent),
                             ) { uriHandler.openUri("https://www.instagram.com/hamzabellouch0") }
 
                             4 -> PreferencesHintCard(
@@ -782,7 +918,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.linkedin_desc),
                                 containerColor = linkedinContainer,
                                 contentColor = linkedinContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(linkedinContent),
                             ) { uriHandler.openUri("https://www.linkedin.com/in/hamzabellouch") }
 
                             5 -> PreferencesHintCard(
@@ -791,7 +927,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.x_desc),
                                 containerColor = xContainer,
                                 contentColor = xContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(xContent),
                             ) { uriHandler.openUri("https://x.com/hamzabellouch0") }
 
                             6 -> PreferencesHintCard(
@@ -800,7 +936,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.youtube_desc),
                                 containerColor = youtubeContainer,
                                 contentColor = youtubeContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(youtubeContent),
                             ) { uriHandler.openUri("https://www.youtube.com/@hamzabellouch") }
 
                             7 -> PreferencesHintCard(
@@ -809,7 +945,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.tiktok_desc),
                                 containerColor = tiktokContainer,
                                 contentColor = tiktokContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(tiktokContent),
                             ) { uriHandler.openUri("https://www.tiktok.com/@hamzabellouch0") }
 
                             8 -> PreferencesHintCard(
@@ -818,7 +954,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.reddit_desc),
                                 containerColor = redditContainer,
                                 contentColor = redditContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(redditContent),
                             ) { uriHandler.openUri("https://www.reddit.com") }
 
                             9 -> PreferencesHintCard(
@@ -827,7 +963,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.bluesky_desc),
                                 containerColor = blueskyContainer,
                                 contentColor = blueskyContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(blueskyContent),
                             ) { uriHandler.openUri("https://bsky.app/profile/hamzabellouch.bsky.social") }
 
                             10 -> PreferencesHintCard(
@@ -836,8 +972,44 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 description = stringResource(id = R.string.telegram_channel_desc),
                                 containerColor = telegramContainer,
                                 contentColor = telegramContent,
-                                textColor = Color.White,
+                                textColor = contentColorForCard(telegramContent),
                             ) { uriHandler.openUri("https://t.me/hamzabellouch") }
+
+                            11 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.github),
+                                icon = painterResource(id = R.drawable.ic_github),
+                                description = stringResource(id = R.string.github_desc),
+                                containerColor = githubContainer,
+                                contentColor = githubContent,
+                                textColor = contentColorForCard(githubContent),
+                            ) { uriHandler.openUri("https://github.com/hamzabellouch") }
+
+                            12 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.threads),
+                                icon = painterResource(id = R.drawable.ic_threads),
+                                description = stringResource(id = R.string.threads_desc),
+                                containerColor = threadsContainer,
+                                contentColor = threadsContent,
+                                textColor = contentColorForCard(threadsContent),
+                            ) { uriHandler.openUri("https://www.threads.com/hamzabellouch0") }
+
+                            13 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.github_io),
+                                icon = painterResource(id = R.drawable.ic_globe),
+                                description = stringResource(id = R.string.github_io_desc),
+                                containerColor = githubIoContainer,
+                                contentColor = githubIoContent,
+                                textColor = contentColorForCard(githubIoContent),
+                            ) { uriHandler.openUri("https://hamzabellouch.github.io") }
+
+                            14 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.google),
+                                icon = painterResource(id = R.drawable.ic_google),
+                                description = stringResource(id = R.string.google_desc),
+                                containerColor = googleContainer,
+                                contentColor = googleContent,
+                                textColor = contentColorForCard(googleContent),
+                            ) { uriHandler.openUri("https://profile.google/@hamzabellouch") }
                         }
                     }
 
@@ -849,7 +1021,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        repeat(11) { pageIndex ->
+                        repeat(15) { pageIndex ->
                             val isSelected = pagerState.currentPage == pageIndex
                             Box(
                                 modifier = Modifier
@@ -867,7 +1039,10 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
 
             // قسم تتبع المشاكل على GitHub (Issue Tracker)
             item {
-                OutlinedCard(modifier = Modifier.padding(16.dp)) {
+                OutlinedCard(
+                    modifier = Modifier.padding(16.dp),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
                     PreferenceInfo(
                         modifier = Modifier,
                         text = stringResource(R.string.issue_tracker_hint),
@@ -1070,7 +1245,7 @@ fun AboutPage(
         context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE) 
     }
     var isAutoUpdateEnabled by remember {
-        mutableStateOf(prefs.getBoolean("auto_update_enabled", true))
+        mutableStateOf(com.tkno.ren.util.PreferenceUtil.isAutoUpdateEnabled(context))
     }
 
     var showWhatsNewDialog by remember { mutableStateOf(false) }
@@ -1081,9 +1256,6 @@ fun AboutPage(
     var isWhatsNewDismissed by remember {
         mutableStateOf(System.currentTimeMillis() < whatsNewDismissedUntil)
     }
-
-    // فحص التحديثات التلقائية في الخلفية
-    AppUpdater(isAutoUpdateEnabled = isAutoUpdateEnabled)
 
     val versionName = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: com.tkno.ren.BuildConfig.VERSION_NAME
@@ -1114,6 +1286,7 @@ fun AboutPage(
                     },
                     navigationIcon = { BackButton { onNavigateBack() } },
                     scrollBehavior = scrollBehavior,
+                    expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + 24.dp,
                     actions = {
                         // كبسولة "What's New / ما الجديد" في أعلى الصفحة
                         if (!isWhatsNewDismissed) {
@@ -1183,7 +1356,12 @@ fun AboutPage(
             }
         },
         content = { innerPadding ->
-            LazyColumn(modifier = Modifier.padding(innerPadding)) {
+            LazyColumn(
+                contentPadding = PaddingValues(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = innerPadding.calculateBottomPadding() + 84.dp,
+                ),
+            ) {
                 // 1. README
                 item {
                     PreferenceItem(
@@ -1296,7 +1474,11 @@ fun AboutPage(
     )
 
     if (showWhatsNewDialog) {
-        WhatsNewDialog(onDismissRequest = { showWhatsNewDialog = false })
+        WhatsNewDialog(
+            onDismissRequest = { showWhatsNewDialog = false },
+            versionName = versionName,
+            releasesUrl = releaseURL,
+        )
     }
 }
 
@@ -1470,6 +1652,9 @@ fun PreferenceSwitchWithDivider(
 }
 
 @Composable
+private fun contentColorForCard(accent: Color): Color = accent
+
+@Composable
 fun PreferencesHintCard(
     title: String = "",
     description: String? = null,
@@ -1604,48 +1789,33 @@ fun OutlinedButtonWithIcon(
 }
 
 @Composable
-fun AppUpdater(isAutoUpdateEnabled: Boolean) {
-    val context = LocalContext.current
-    LaunchedEffect(isAutoUpdateEnabled) {
-        if (isAutoUpdateEnabled) {
-            // Check for updates
-        }
-    }
-}
-
-@Composable
-fun WhatsNewDialog(onDismissRequest: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(onClick = onDismissRequest) {
-                Text(stringResource(R.string.close))
-            }
-        },
-        title = {
-            Text(stringResource(R.string.whats_new))
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("• Added new Menu screen with Material Design 3")
-                Text("• Added About and Credits pages")
-                Text("• Added Troubleshooting and Contact page")
-                Text("• Added Sponsors page")
-                Text("• Added Settings page")
-            }
-        }
-    )
-}
-
-@Composable
 fun MenuHost(
     onClose: () -> Unit,
     onNavigateSubScreen: ((MenuSubScreen) -> Unit)? = null,
     onClearData: () -> Unit = {},
-    onUserAgentChanged: () -> Unit = {}
+    onClearDataOptions: (Set<String>) -> Unit = { onClearData() },
+    onUserAgentChanged: () -> Unit = {},
+    onTaskBarVisibilityChange: (Boolean) -> Unit = {},
+    initialScreen: String = "main",
+    initialTriggerUpdate: Boolean = false,
 ) {
-    val screenStack = remember { mutableStateListOf("main") }
+    val screenStack = remember(initialScreen) {
+        mutableStateListOf<String>().apply {
+            add("main")
+            if (initialScreen != "main") {
+                add(initialScreen)
+            }
+        }
+    }
+    var triggerAutoUpdate by remember(initialTriggerUpdate) { mutableStateOf(initialTriggerUpdate) }
     val currentScreen = screenStack.lastOrNull() ?: "main"
+
+    LaunchedEffect(currentScreen) {
+        onTaskBarVisibilityChange(currentScreen == "main")
+    }
+    DisposableEffect(Unit) {
+        onDispose { onTaskBarVisibilityChange(true) }
+    }
 
     val navigateTo: (String) -> Unit = { route ->
         screenStack.add(route)
@@ -1701,7 +1871,8 @@ fun MenuHost(
                     NetworkIdentitySettingsPage(
                         onBack = navigateBack,
                         onNavigateTo = navigateTo,
-                        onClearData = onClearData
+                        onClearData = onClearData,
+                        onClearDataOptions = onClearDataOptions
                     )
                 }
                 "anti_fingerprint" -> {
@@ -1768,7 +1939,8 @@ fun MenuHost(
                     PrivacySettingsPage(
                         onBack = navigateBack,
                         onNavigateTo = navigateTo,
-                        onClearData = onClearData
+                        onClearData = onClearData,
+                        onClearDataOptions = onClearDataOptions
                     )
                 }
                 "tor" -> {
@@ -1780,7 +1952,8 @@ fun MenuHost(
                         PrivacySettingsPage(
                             onBack = navigateBack,
                             onNavigateTo = navigateTo,
-                            onClearData = onClearData
+                            onClearData = onClearData,
+                            onClearDataOptions = onClearDataOptions
                         )
                     }
                 }
@@ -1840,7 +2013,11 @@ fun MenuHost(
                 }
                 "update" -> {
                     UpdatePage(
-                        onNavigateBack = navigateBack
+                        onNavigateBack = {
+                            triggerAutoUpdate = false
+                            navigateBack()
+                        },
+                        triggerUpdate = triggerAutoUpdate
                     )
                 }
                 "credits" -> {

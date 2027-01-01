@@ -7,8 +7,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.content.res.ColorStateList
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +29,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -35,19 +42,25 @@ import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.tkno.ren.BuildConfig
 import com.tkno.ren.R
+import com.tkno.ren.rentor.RenTorManager
 import com.tkno.ren.ui.theme.ThemeManager
 import com.tkno.ren.util.AdBlockManager
 import com.tkno.ren.util.AntiFingerprintManager
 import com.tkno.ren.util.SandboxManager
 import com.tkno.ren.util.SiteConfigManager
 import com.tkno.ren.util.UserAgentManager
+import com.tkno.ren.util.WebRtcManager
+import java.io.ByteArrayInputStream
+import java.util.Locale
 
 class PagePreviewBottomSheet(
     context: Context,
     private val previewUrl: String,
     private val isIncognito: Boolean = false,
     private val isDarkTheme: Boolean = false,
+    private val isSandbox: Boolean = SandboxManager.isSandboxEnabled(context),
     private val onOpenInTab: (String) -> Unit,
     private val onShare: ((String) -> Unit)? = null
 ) : Dialog(context) {
@@ -58,6 +71,10 @@ class PagePreviewBottomSheet(
     private lateinit var titleView: TextView
     private lateinit var hostView: TextView
     private var isDismissing = false
+    private var isWebViewDestroyed = false
+    private var docStartHandler: ScriptHandler? = null
+    @Volatile
+    private var currentPreviewUrl: String = previewUrl
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -235,26 +252,69 @@ class PagePreviewBottomSheet(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                try {
+                    val store = ProfileStore.getInstance()
+                    if (isIncognito) {
+                        store.getOrCreateProfile("incognito_profile")
+                        WebViewCompat.setProfile(this, "incognito_profile")
+                    } else if (isSandbox) {
+                        store.getOrCreateProfile(SandboxManager.SANDBOX_PROFILE_NAME)
+                        WebViewCompat.setProfile(this, SandboxManager.SANDBOX_PROFILE_NAME)
+                    }
+                } catch (_: Exception) {}
+            }
+
             settings.apply {
                 javaScriptEnabled = true
-                domStorageEnabled = !isIncognito
+                domStorageEnabled = !isIncognito && !isSandbox
+                databaseEnabled = !isIncognito && !isSandbox
                 setSupportZoom(true)
                 builtInZoomControls = true
                 displayZoomControls = false
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+                cacheMode = if (isIncognito || isSandbox) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+                setGeolocationEnabled(false)
                 allowFileAccess = false
+                allowContentAccess = !isIncognito
             }
 
             UserAgentManager.applyToWebView(context, this)
-            SiteConfigManager.applyToWebView(context, this)
+            SiteConfigManager.applyToWebView(context, this, isIncognito = isIncognito, isSandbox = isSandbox)
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val docStartScript = buildString {
+                append(SiteConfigManager.getPrivacyPolyfillScript(context))
+                append('\n')
+                if (AntiFingerprintManager.isAntiFingerprintEnabled(context)) {
+                    append(AntiFingerprintManager.getAntiFingerprintScript(context))
+                    append('\n')
+                }
+                if (AdBlockManager.isAdBlockEnabled(context)) {
+                    append(AdBlockManager.getCosmeticHidingScript(context))
+                    append('\n')
+                    if (AdBlockManager.isAntiAdblockEnabled(context)) {
+                        append(AdBlockManager.getAntiAdblockScript())
+                        append('\n')
+                    }
+                }
+                val forceWebRtc = isSandbox && SandboxManager.isBlockWebRtc(context)
+                if (forceWebRtc || WebRtcManager.isWebRtcBlockEnabled(context)) {
+                    append(WebRtcManager.getWebRtcBlockScript(context, forceBlockAll = forceWebRtc))
+                    append('\n')
+                }
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && docStartScript.isNotBlank()) {
+                runCatching {
+                    docStartHandler = WebViewCompat.addDocumentStartJavaScript(this, docStartScript, setOf("*"))
+                }
+            }
+
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, isDarkTheme)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 settings.isAlgorithmicDarkeningAllowed = isDarkTheme
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                @Suppress("DEPRECATION")
-                settings.forceDark = if (isDarkTheme) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
             }
 
             webChromeClient = object : WebChromeClient() {
@@ -275,15 +335,98 @@ class PagePreviewBottomSheet(
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val uri = request.url ?: return false
-                    val scheme = uri.scheme?.lowercase() ?: ""
-                    return !(scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data")
+                    val target = uri.toString()
+                    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: ""
+                    val torLocked = BuildConfig.HAS_TOR && RenTorManager.isTrafficLockedToTor(context)
+                    val isOnion = RenTorManager.isOnionUrl(target)
+                    if (isOnion && !torLocked) {
+                        android.widget.Toast.makeText(context, "Enable Ren-Tor to open .onion sites", android.widget.Toast.LENGTH_SHORT).show()
+                        return true
+                    }
+                    if (BuildConfig.HAS_TOR && (scheme == "http" || scheme == "https") && RenTorManager.isWaitingForTor(context)) {
+                        android.widget.Toast.makeText(context, context.getString(R.string.tor_connecting), android.widget.Toast.LENGTH_SHORT).show()
+                        return true
+                    }
+                    if (scheme == "http" && SiteConfigManager.isHttpsOnlyMode(context) && !(torLocked && isOnion)) {
+                        val upgraded = "https://" + target.substring(7)
+                        view.post {
+                            if (isShowing) {
+                                val headers = SiteConfigManager.getPrivacyHeaders(context)
+                                if (headers.isNotEmpty()) view.loadUrl(upgraded, headers) else view.loadUrl(upgraded)
+                            }
+                        }
+                        return true
+                    }
+                    return !(scheme == "http" || scheme == "https" || scheme == "about")
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    try {
+                        val reqUrl = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
+                        val isMainFrame = request.isForMainFrame
+                        val isHttpReq = reqUrl.startsWith("http://", ignoreCase = true) || reqUrl.startsWith("https://", ignoreCase = true)
+                        val torLocked = BuildConfig.HAS_TOR && RenTorManager.isTrafficLockedToTor(context)
+                        if (BuildConfig.HAS_TOR && isHttpReq &&
+                            (RenTorManager.isWaitingForTor(context) || (RenTorManager.isOnionUrl(reqUrl) && !torLocked))
+                        ) {
+                            return android.webkit.WebResourceResponse(
+                                "text/plain",
+                                "UTF-8",
+                                503,
+                                "Blocked until Ren-Tor is connected",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+                        if (!SiteConfigManager.isLocalNetworkAccessAllowed(context) &&
+                            SiteConfigManager.isLocalNetworkTarget(reqUrl)
+                        ) {
+                            return android.webkit.WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                        if (!isMainFrame && isSandbox && SandboxManager.isBlockTrackers(context)) {
+                            if (SandboxManager.shouldBlockRequest(reqUrl)) {
+                                return android.webkit.WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                        }
+                        if (!isMainFrame && AdBlockManager.shouldBlock(
+                                context = context,
+                                url = reqUrl,
+                                pageUrl = currentPreviewUrl,
+                                recordStats = !isIncognito && !isSandbox
+                            )
+                        ) {
+                            if (AdBlockManager.isAntiAdblockEnabled(context) && AdBlockManager.isBaitScriptRequest(reqUrl)) {
+                                return android.webkit.WebResourceResponse(
+                                    "application/javascript",
+                                    "UTF-8",
+                                    ByteArrayInputStream(AdBlockManager.getBaitScriptResponse().toByteArray(Charsets.UTF_8))
+                                )
+                            }
+                            return android.webkit.WebResourceResponse(
+                                "text/plain",
+                                "UTF-8",
+                                403,
+                                "Blocked by AdBlock",
+                                mapOf("Access-Control-Allow-Origin" to "*"),
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+                    } catch (_: Exception) {}
+                    return super.shouldInterceptRequest(view, request)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     progressBar.visibility = View.VISIBLE
                     if (!url.isNullOrBlank()) {
+                        currentPreviewUrl = url
                         hostView.text = url
+                    }
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && docStartScript.isNotBlank()) {
+                        view?.evaluateJavascript(docStartScript, null)
                     }
                 }
 
@@ -291,20 +434,45 @@ class PagePreviewBottomSheet(
                     super.onPageFinished(view, url)
                     progressBar.visibility = View.GONE
                     if (!url.isNullOrBlank()) {
+                        currentPreviewUrl = url
                         hostView.text = url
                     }
                 }
 
                 override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
-                    try {
-                        view?.destroy()
-                    } catch (_: Throwable) {}
+                    destroyWebViewSafely()
                     dismiss()
                     return true
                 }
             }
 
-            loadUrl(previewUrl)
+            val torLockedInitial = BuildConfig.HAS_TOR && RenTorManager.isTrafficLockedToTor(context)
+            val isInitialOnion = RenTorManager.isOnionUrl(previewUrl)
+            if (isInitialOnion && !torLockedInitial) {
+                android.widget.Toast.makeText(context, "Enable Ren-Tor to open .onion sites", android.widget.Toast.LENGTH_SHORT).show()
+                destroyWebViewSafely()
+                dismiss()
+                return@apply
+            }
+            if (BuildConfig.HAS_TOR && RenTorManager.isWaitingForTor(context)) {
+                android.widget.Toast.makeText(context, context.getString(R.string.tor_connecting), android.widget.Toast.LENGTH_SHORT).show()
+                destroyWebViewSafely()
+                dismiss()
+                return@apply
+            }
+            val lowerInitial = previewUrl.lowercase(Locale.ROOT)
+            val safeInitialUrl = if (lowerInitial.startsWith("http://") && SiteConfigManager.isHttpsOnlyMode(context) && !(torLockedInitial && isInitialOnion)) {
+                "https://" + previewUrl.substring(7)
+            } else {
+                previewUrl
+            }
+            if (safeInitialUrl.startsWith("http://", true) || safeInitialUrl.startsWith("https://", true)) {
+                currentPreviewUrl = safeInitialUrl
+                val headers = SiteConfigManager.getPrivacyHeaders(context)
+                if (headers.isNotEmpty()) loadUrl(safeInitialUrl, headers) else loadUrl(safeInitialUrl)
+            } else {
+                loadUrl("about:blank")
+            }
         }
         webContainer.addView(previewWebView)
         cardView.addView(webContainer)
@@ -365,11 +533,33 @@ class PagePreviewBottomSheet(
         }
     }
 
-    private fun createRippleDrawable(highlightColor: Int): GradientDrawable {
-        return GradientDrawable().apply {
+    private fun createRippleDrawable(highlightColor: Int): RippleDrawable {
+        val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(16).toFloat()
-            setColor(Color.TRANSPARENT)
+            setColor(Color.WHITE)
+        }
+        return RippleDrawable(ColorStateList.valueOf(highlightColor), null, mask)
+    }
+
+    private fun destroyWebViewSafely() {
+        if (isWebViewDestroyed) return
+        isWebViewDestroyed = true
+        try {
+            docStartHandler?.remove()
+        } catch (_: Exception) {}
+        docStartHandler = null
+        if (::previewWebView.isInitialized) {
+            try {
+                (previewWebView.parent as? ViewGroup)?.removeView(previewWebView)
+                previewWebView.stopLoading()
+                previewWebView.onPause()
+                previewWebView.clearAnimation()
+                previewWebView.webChromeClient = null
+                previewWebView.webViewClient = WebViewClient()
+                previewWebView.removeAllViews()
+                previewWebView.destroy()
+            } catch (_: Exception) {}
         }
     }
 
@@ -391,21 +581,17 @@ class PagePreviewBottomSheet(
             .setDuration(180)
             .setInterpolator(AccelerateInterpolator(1.4f))
             .withEndAction {
-                try {
-                    previewWebView.stopLoading()
-                    previewWebView.destroy()
-                } catch (_: Exception) {}
-                dismiss()
+                destroyWebViewSafely()
+                if (isShowing) {
+                    super.dismiss()
+                }
                 onEnd?.invoke()
             }
             .start()
     }
 
     override fun dismiss() {
-        try {
-            previewWebView.stopLoading()
-            previewWebView.destroy()
-        } catch (_: Exception) {}
+        destroyWebViewSafely()
         super.dismiss()
     }
 

@@ -51,9 +51,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +78,10 @@ import com.tkno.ren.util.DownloadCategory
 import com.tkno.ren.util.DownloadItem
 import com.tkno.ren.util.DownloadStatus
 import com.tkno.ren.util.DownloadsManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DownloadsScreen(
@@ -85,6 +90,16 @@ fun DownloadsScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("links_prefs", android.content.Context.MODE_PRIVATE) }
+    val hideLabels = remember { prefs.getBoolean("hide_navigation_labels", false) }
+    val useClassicTaskbar = remember { prefs.getBoolean("use_classic_taskbar", false) }
+    val bottomBarPadding = when {
+        useClassicTaskbar && hideLabels -> 54.dp
+        useClassicTaskbar -> 64.dp
+        hideLabels -> 74.dp
+        else -> 84.dp
+    }
 
     var downloadsList by remember { mutableStateOf<List<DownloadItem>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -92,15 +107,26 @@ fun DownloadsScreen(
     var isEditMode by remember { mutableStateOf(false) }
     val selectedItemIds = remember { mutableStateListOf<String>() }
     var showNewDownloadDialog by remember { mutableStateOf(false) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
 
-    fun refreshList() {
-        downloadsList = DownloadsManager.getDownloads(context)
+    suspend fun loadDownloadsAsync() {
+        downloadsList = withContext(Dispatchers.IO) {
+            DownloadsManager.getDownloads(context)
+        }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            refreshList()
+    fun triggerRefresh() {
+        coroutineScope.launch {
+            loadDownloadsAsync()
+            refreshTrigger++
+        }
+    }
+
+    LaunchedEffect(refreshTrigger) {
+        loadDownloadsAsync()
+        while (downloadsList.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING }) {
             delay(800)
+            loadDownloadsAsync()
         }
     }
 
@@ -434,7 +460,7 @@ fun DownloadsScreen(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 84.dp)
+                        .padding(bottom = bottomBarPadding)
                         .navigationBarsPadding()
                 ) {
                     Row(
@@ -494,7 +520,7 @@ fun DownloadsScreen(
                                 modifier = Modifier.clickable(enabled = deleteCount > 0) {
                                     DownloadsManager.deleteDownloads(context, selectedItemIds.toSet())
                                     selectedItemIds.clear()
-                                    refreshList()
+                                    triggerRefresh()
                                     Toast.makeText(context, "Deleted $deleteCount items", Toast.LENGTH_SHORT).show()
                                 }
                             )
@@ -522,7 +548,7 @@ fun DownloadsScreen(
                         showNewDownloadDialog = false
                         val item = DownloadsManager.addDownload(context, url, fileName)
                         if (item != null) {
-                            refreshList()
+                            triggerRefresh()
                             Toast.makeText(context, "Download started: ${item.fileName}", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "Invalid URL", Toast.LENGTH_SHORT).show()
@@ -666,8 +692,12 @@ private fun NewDownloadDialog(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clickable {
-                                if (urlText.isNotBlank() && urlText != "https://") {
-                                    onDownload(urlText.trim(), fileNameText.trim())
+                                val trimmedUrl = urlText.trim()
+                                if (trimmedUrl.isNotBlank() &&
+                                    !trimmedUrl.equals("https://", ignoreCase = true) &&
+                                    !trimmedUrl.equals("http://", ignoreCase = true)
+                                ) {
+                                    onDownload(trimmedUrl, fileNameText.trim())
                                 }
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp)

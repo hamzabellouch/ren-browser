@@ -86,16 +86,17 @@ object WebRtcManager {
      * Generates a JavaScript payload injected into WebViews to neutralize WebRTC IP leaks
      * and restrict/block WebRTC protocols according to configured vectors.
      */
-    fun getWebRtcBlockScript(context: Context): String {
-        if (!isWebRtcBlockEnabled(context)) {
+    fun getWebRtcBlockScript(context: Context, forceBlockAll: Boolean = false): String {
+        val sandboxForceBlock = SandboxManager.isSandboxEnabled(context) && SandboxManager.isBlockWebRtc(context)
+        if (!forceBlockAll && !sandboxForceBlock && !isWebRtcBlockEnabled(context)) {
             return ""
         }
 
-        val blockPeerConn = isPeerConnectionBlocked(context)
-        val preventIpLeaks = isIpLeakProtectionEnabled(context)
-        val blockStunTurn = isStunTurnBlocked(context)
-        val blockDataChannels = isDataChannelsBlocked(context)
-        val restrictMedia = isMediaDevicesRestricted(context)
+        val blockPeerConn = forceBlockAll || sandboxForceBlock || isPeerConnectionBlocked(context)
+        val preventIpLeaks = forceBlockAll || sandboxForceBlock || isIpLeakProtectionEnabled(context)
+        val blockStunTurn = forceBlockAll || sandboxForceBlock || isStunTurnBlocked(context)
+        val blockDataChannels = forceBlockAll || sandboxForceBlock || isDataChannelsBlocked(context)
+        val restrictMedia = forceBlockAll || sandboxForceBlock || isMediaDevicesRestricted(context)
 
         return """
             (function() {
@@ -115,21 +116,32 @@ object WebRtcManager {
                         throw new DOMException('WebRTC RTCPeerConnection is disabled by Ren Privacy Shield', 'NotSupportedError');
                     };
                     try {
-                        window.RTCPeerConnection = noopPeerConnection;
-                        window.webkitRTCPeerConnection = noopPeerConnection;
-                        window.mozRTCPeerConnection = noopPeerConnection;
+                        Object.defineProperty(window, 'RTCPeerConnection', { value: noopPeerConnection, configurable: true, writable: false });
+                        Object.defineProperty(window, 'webkitRTCPeerConnection', { value: noopPeerConnection, configurable: true, writable: false });
+                        Object.defineProperty(window, 'mozRTCPeerConnection', { value: noopPeerConnection, configurable: true, writable: false });
                         window.RTCSessionDescription = function() {};
                         window.RTCIceCandidate = function() {};
                     } catch (e) {}
                     return;
                 }
 
+                // Helper to strip host, srflx, and prflx candidates for both CRLF and LF SDP endings
+                var sanitizeSdp = function(sdp) {
+                    if (!sdp || typeof sdp !== 'string') return sdp;
+                    return sdp.replace(/^a=candidate:.*?\btyp\s+(?:host|srflx|prflx)\b.*?(?:\r?\n|$)/gm, '');
+                };
+
+                var isLeakyCandidate = function(candidateStr) {
+                    if (!candidateStr) return false;
+                    return /\btyp\s+(?:host|srflx|prflx)\b/i.test(candidateStr);
+                };
+
                 // 2. Granular Protection: Intercept RTCPeerConnection
                 var OriginalPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
                 if (OriginalPeerConnection) {
                     var CustomPeerConnection = function(config, constraints) {
-                        var sanitizedConfig = config || {};
-                        
+                        var sanitizedConfig = config ? Object.assign({}, config) : {};
+
                         // Block STUN / TURN Servers if enabled
                         if (blockStunTurn && sanitizedConfig.iceServers) {
                             sanitizedConfig.iceServers = [];
@@ -144,38 +156,41 @@ object WebRtcManager {
                             };
                         }
 
-                        // Prevent IP Leaks by stripping Host & Public candidates from SDP
+                        // Prevent IP Leaks by stripping Host/SRFLX/PRFLX candidates from SDP & ICE callbacks
                         if (preventIpLeaks) {
+                            var wrapDesc = function(desc) {
+                                if (!desc || !desc.sdp) return desc;
+                                return { type: desc.type, sdp: sanitizeSdp(desc.sdp) };
+                            };
+
                             var originalCreateOffer = pc.createOffer.bind(pc);
                             pc.createOffer = function(options) {
-                                return originalCreateOffer(options).then(function(offer) {
-                                    if (offer && offer.sdp) {
-                                        offer.sdp = offer.sdp.replace(/a=candidate:.*?(typ host|typ srflx).*?\r\n/g, '');
-                                    }
-                                    return offer;
-                                });
+                                return originalCreateOffer(options).then(wrapDesc);
                             };
 
                             var originalCreateAnswer = pc.createAnswer.bind(pc);
                             pc.createAnswer = function(options) {
-                                return originalCreateAnswer(options).then(function(answer) {
-                                    if (answer && answer.sdp) {
-                                        answer.sdp = answer.sdp.replace(/a=candidate:.*?(typ host|typ srflx).*?\r\n/g, '');
-                                    }
-                                    return answer;
-                                });
+                                return originalCreateAnswer(options).then(wrapDesc);
                             };
+
+                            ['localDescription', 'currentLocalDescription', 'pendingLocalDescription'].forEach(function(prop) {
+                                try {
+                                    var desc = Object.getOwnPropertyDescriptor(OriginalPeerConnection.prototype, prop);
+                                    if (desc && desc.get) {
+                                        Object.defineProperty(pc, prop, {
+                                            configurable: true,
+                                            get: function() { return wrapDesc(desc.get.call(pc)); }
+                                        });
+                                    }
+                                } catch (e) {}
+                            });
 
                             var originalAddEventListener = pc.addEventListener.bind(pc);
                             pc.addEventListener = function(type, listener, options) {
-                                if (type === 'icecandidate') {
+                                if (type === 'icecandidate' && typeof listener === 'function') {
                                     var wrappedListener = function(event) {
-                                        if (event && event.candidate) {
-                                            var cand = event.candidate.candidate || '';
-                                            // Suppress local and public IP candidates
-                                            if (cand.indexOf('typ host') !== -1 || cand.indexOf('typ srflx') !== -1) {
-                                                return;
-                                            }
+                                        if (event && event.candidate && isLeakyCandidate(event.candidate.candidate)) {
+                                            return;
                                         }
                                         listener(event);
                                     };
@@ -183,6 +198,42 @@ object WebRtcManager {
                                 }
                                 return originalAddEventListener(type, listener, options);
                             };
+
+                            try {
+                                var userOnIceCandidate = null;
+                                var iceDesc = Object.getOwnPropertyDescriptor(OriginalPeerConnection.prototype, 'onicecandidate');
+                                Object.defineProperty(pc, 'onicecandidate', {
+                                    configurable: true,
+                                    get: function() { return userOnIceCandidate; },
+                                    set: function(fn) {
+                                        userOnIceCandidate = fn;
+                                        if (iceDesc && iceDesc.set) {
+                                            iceDesc.set.call(pc, typeof fn === 'function' ? function(event) {
+                                                if (event && event.candidate && isLeakyCandidate(event.candidate.candidate)) {
+                                                    return;
+                                                }
+                                                fn.call(pc, event);
+                                            } : fn);
+                                        }
+                                    }
+                                });
+                            } catch (e) {}
+
+                            if (pc.getStats) {
+                                var origGetStats = pc.getStats.bind(pc);
+                                pc.getStats = function() {
+                                    return origGetStats().then(function(report) {
+                                        var filtered = new Map();
+                                        report.forEach(function(stat, key) {
+                                            if (stat.type === 'local-candidate' || stat.type === 'remote-candidate' || stat.type === 'candidate-pair') {
+                                                return;
+                                            }
+                                            filtered.set(key, stat);
+                                        });
+                                        return filtered;
+                                    });
+                                };
+                            }
                         }
 
                         return pc;

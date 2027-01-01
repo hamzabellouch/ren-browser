@@ -133,11 +133,7 @@ fun SiteConfigurationPage(
             item {
                 PreferenceSwitch(
                     title = "JavaScript V8 Optimization",
-                    description = if (isV8OptimizerOn) {
-                        "V8 JIT compilation enabled for maximum web performance"
-                    } else {
-                        "JITless anti-exploit mode active for hardened security"
-                    },
+                    description = "Preference saved (Android WebView manages its own V8 JIT engine policy)",
                     icon = Icons.Outlined.Speed,
                     isChecked = isV8OptimizerOn,
                     onClick = {
@@ -146,7 +142,7 @@ fun SiteConfigurationPage(
                         SiteConfigManager.setV8OptimizerEnabled(context, nv)
                         Toast.makeText(
                             context,
-                            if (nv) "V8 JIT Optimizer enabled" else "Hardened anti-exploit mode enabled",
+                            "Preference saved (controlled by WebView engine)",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -311,6 +307,11 @@ fun SecureDnsSettingsPage(onBack: () -> Unit) {
             contentPadding = innerPadding
         ) {
             item {
+                com.tkno.ren.ui.menu.PreferenceInfo(
+                    text = "Note: Android WebView follows your system Private DNS settings for page loads. The DoH endpoint selected here applies to Ren's internal DNS helper lookups, and is automatically bypassed while Ren-Tor is active so DNS resolves inside Tor."
+                )
+            }
+            item {
                 PreferenceSwitch(
                     title = "Use secure DNS",
                     description = "Determines how to look up the IP addresses for sites using DNS over HTTPS (DoH)",
@@ -425,13 +426,13 @@ fun SecureDnsSettingsPage(onBack: () -> Unit) {
                 Button(
                     onClick = {
                         val finalUrl = tempUrl.trim()
-                        if (finalUrl.isNotBlank() && (finalUrl.startsWith("https://") || finalUrl.startsWith("http://"))) {
+                        if (finalUrl.isNotBlank() && finalUrl.startsWith("https://", ignoreCase = true)) {
                             customUrl = finalUrl
                             SiteConfigManager.setCustomDnsUrl(context, finalUrl)
                             showCustomDialog = false
                             Toast.makeText(context, "Custom DNS saved", Toast.LENGTH_SHORT).show()
                         } else {
-                            Toast.makeText(context, "Please enter a valid DoH URL (https://...)", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Please enter a valid HTTPS DoH URL (https://...)", Toast.LENGTH_SHORT).show()
                         }
                     }
                 ) {

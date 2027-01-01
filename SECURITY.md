@@ -18,13 +18,13 @@ The Ren Browser team takes security and user privacy very seriously. If you disc
 ### Before Reporting
 Please make sure that:
 - The issue is reproducible
-- You are using the latest supported version of Links
+- You are using the latest supported version of Ren Browser
 - The issue is not caused by third-party modifications, custom ROMs, or unsupported Android environments
 
 ### How to Report
 You can report vulnerabilities through:
 - GitHub Issues (for non-sensitive reports and general bug reports)
-- E-mail: hamzabellouchcontact@gmail.com / [Froms](https://docs.google.com/forms/d/e/1FAIpQLSeknTjoOutJwH55Rgg1PSpRt4fO6nZqRmyNqLbIUPQj1xeqkA/viewform?usp=header) 
+- E-mail: hamzabellouchcontact@gmail.com / [Forms](https://docs.google.com/forms/d/e/1FAIpQLScLCRgTEY0IqBHoJdyzaCDa92a6tOyeOSz1TScqj0e8iQ89MQ/viewform?usp=header) 
 
 ### Information to Include
 When submitting a report, please provide:
@@ -40,7 +40,7 @@ When submitting a report, please provide:
 
 Ren Browser implements multi-layered security and privacy controls:
 
-- **Tor Onion Routing:** Secure SOCKS5 / proxy routing via native Tor binaries to anonymize web traffic.
+- **Tor Onion Routing *(Plus edition only)*:** Secure SOCKS5 / proxy routing via native Tor binaries to anonymize web traffic in Ren Browser Plus.
 - **Ad & Tracker Interception:** Real-time request filtering preventing known malware, tracker, and phishing domains from resolving.
 - **WebRTC Protection:** Enforces strict ICE candidate policies to avoid leaking local and public IP addresses.
 - **Anti-Fingerprinting:** Standardizes device canvas, audio, and browser metadata to reduce identifiable digital fingerprints.

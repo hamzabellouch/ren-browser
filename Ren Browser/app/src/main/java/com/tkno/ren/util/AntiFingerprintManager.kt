@@ -159,24 +159,66 @@ object AntiFingerprintManager {
             sb.append("""
                 // --- 1. Canvas Fingerprinting Defense ---
                 try {
+                    var perturbCanvasPixels = function(data) {
+                        var len = data.length;
+                        for (var i = 0; i < len; i += 32) {
+                            if (data[i + 3] > 0 && getNoise(i) > 0.8) {
+                                data[i] = (data[i] ^ 1);
+                            }
+                        }
+                    };
                     var origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-
                     CanvasRenderingContext2D.prototype.getImageData = function(sx, sy, sw, sh) {
                         var imgData = origGetImageData.apply(this, arguments);
-                        try {
-                            var data = imgData.data;
-                            var len = data.length;
-                            for (var i = 0; i < len; i += 32) {
-                                if (data[i + 3] > 0) {
-                                    var noise = getNoise(i);
-                                    if (noise > 0.8) {
-                                        data[i] = (data[i] ^ 1);
-                                    }
-                                }
-                            }
-                        } catch(e) {}
+                        try { perturbCanvasPixels(imgData.data); } catch(e) {}
                         return imgData;
                     };
+
+                    var cloneWithNoise = function(sourceCanvas) {
+                        try {
+                            var w = sourceCanvas.width;
+                            var h = sourceCanvas.height;
+                            if (!w || !h || w > 4096 || h > 4096) return null;
+                            var clone = document.createElement('canvas');
+                            clone.width = w;
+                            clone.height = h;
+                            var ctx = clone.getContext('2d');
+                            if (!ctx) return null;
+                            ctx.drawImage(sourceCanvas, 0, 0);
+                            var imgData = origGetImageData.call(ctx, 0, 0, w, h);
+                            perturbCanvasPixels(imgData.data);
+                            ctx.putImageData(imgData, 0, 0);
+                            return clone;
+                        } catch(e) {
+                            return null;
+                        }
+                    };
+
+                    if (window.HTMLCanvasElement) {
+                        var origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+                        HTMLCanvasElement.prototype.toDataURL = function() {
+                            var noisy = cloneWithNoise(this);
+                            return origToDataURL.apply(noisy || this, arguments);
+                        };
+                        var origToBlob = HTMLCanvasElement.prototype.toBlob;
+                        if (origToBlob) {
+                            HTMLCanvasElement.prototype.toBlob = function() {
+                                var noisy = cloneWithNoise(this);
+                                return origToBlob.apply(noisy || this, arguments);
+                            };
+                        }
+                    }
+
+                    if (window.OffscreenCanvas && window.OffscreenCanvasRenderingContext2D) {
+                        var origOffscreenGetImageData = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+                        if (origOffscreenGetImageData) {
+                            OffscreenCanvasRenderingContext2D.prototype.getImageData = function() {
+                                var imgData = origOffscreenGetImageData.apply(this, arguments);
+                                try { perturbCanvasPixels(imgData.data); } catch(e) {}
+                                return imgData;
+                            };
+                        }
+                    }
                 } catch(e) {}
             """.trimIndent()).append("\n")
         }
@@ -332,12 +374,22 @@ object AntiFingerprintManager {
                 // --- 4. Font Probing & Metrics Defense ---
                 try {
                     if (document.fonts && document.fonts.check) {
-                        var origFontsCheck = document.fonts.check;
-                        var STANDARD_FONTS = ['arial', 'helvetica', 'times new roman', 'times', 'courier new', 'courier', 'roboto', 'sans-serif', 'serif', 'monospace', 'georgia', 'verdana', 'tahoma', 'trebuchet ms'];
+                        var STANDARD_FONTS = {
+                            'arial': 1, 'helvetica': 1, 'times new roman': 1, 'times': 1,
+                            'courier new': 1, 'courier': 1, 'roboto': 1, 'sans-serif': 1,
+                            'serif': 1, 'monospace': 1, 'georgia': 1, 'verdana': 1,
+                            'tahoma': 1, 'trebuchet ms': 1, 'noto sans arabic': 1
+                        };
                         document.fonts.check = function(fontSpec, text) {
-                            var lower = (fontSpec || '').toLowerCase();
-                            var isStandard = STANDARD_FONTS.some(function(f) { return lower.indexOf(f) !== -1; });
-                            if (isStandard) return true;
+                            var spec = (fontSpec || '').toLowerCase();
+                            // Strip size/weight tokens and inspect quoted/comma-separated family names exactly
+                            var match = spec.match(/(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%|ex|ch|vw|vh)\s*(?:\/\s*[^\s]+)?\s+)(.+)$/);
+                            var familiesPart = match ? match[1] : spec;
+                            var parts = familiesPart.split(',');
+                            for (var i = 0; i < parts.length; i++) {
+                                var fam = parts[i].trim().replace(/^["']|["']$/g, '').trim();
+                                if (STANDARD_FONTS[fam]) return true;
+                            }
                             return false;
                         };
                     }
@@ -384,6 +436,15 @@ object AntiFingerprintManager {
                         for (var i = 0; i < rects.length; i++) {
                             list.push(applyRectNoise(rects[i], i + 2));
                         }
+                        try {
+                            Object.defineProperty(list, 'item', {
+                                value: function(idx) { return (idx >= 0 && idx < list.length) ? list[idx] : null; },
+                                configurable: true
+                            });
+                            if (window.DOMRectList && Object.setPrototypeOf) {
+                                Object.setPrototypeOf(list, Object.create(DOMRectList.prototype));
+                            }
+                        } catch(e) {}
                         return list;
                     };
 
@@ -401,7 +462,7 @@ object AntiFingerprintManager {
         // 6. Hardware & Platform Normalization
         if (hardware) {
             val desktopPlatform = if (UserAgentManager.getDesktopModeTitle(context).contains("mac", ignoreCase = true)) "MacIntel" else "Win32"
-            val targetPlatform = if (isDesktopSite) desktopPlatform else "Linux armv81"
+            val targetPlatform = if (isDesktopSite) desktopPlatform else "Linux armv8l"
             val targetTouchPoints = if (isDesktopSite) 0 else 5
             val targetConcurrency = if (isDesktopSite) 8 else 4
 
@@ -462,10 +523,10 @@ object AntiFingerprintManager {
             """.trimIndent()).append("\n")
         }
 
-        // 8. Media Devices & WebRTC Masking
+        // 8. Media Devices Masking (WebRTC IP leak blocking is enforced by WebRtcManager)
         if (media) {
             sb.append("""
-                // --- 8. Media Devices & WebRTC Masking ---
+                // --- 8. Media Devices Masking ---
                 try {
                     if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
                         navigator.mediaDevices.enumerateDevices = function() {
@@ -475,17 +536,6 @@ object AntiFingerprintManager {
                                 { deviceId: 'default', kind: 'audiooutput', label: '', groupId: 'group-default-audio' }
                             ]);
                         };
-                    }
-
-                    // WebRTC IP leak protection: sanitize local candidate IP addresses
-                    var PeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
-                    if (PeerConnection) {
-                        var origCreateOffer = PeerConnection.prototype.createOffer;
-                        if (origCreateOffer) {
-                            PeerConnection.prototype.createOffer = function(options) {
-                                return origCreateOffer.apply(this, arguments);
-                            };
-                        }
                     }
                 } catch(e) {}
             """.trimIndent()).append("\n")

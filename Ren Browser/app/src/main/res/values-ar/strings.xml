@@ -17,6 +17,8 @@
     <string name="hide_navigation_labels_desc">إظهار الأيقونات فقط في شريط التنقل</string>
     <string name="use_classic_taskbar">استخدام شريط المهام التقليدي</string>
     <string name="use_classic_taskbar_desc">التبديل إلى شريط التنقل التقليدي بالعرض الكامل</string>
+    <string name="landscape_single_row_taskbar">شريط مهام بصف واحد بالوضع الأفقي</string>
+    <string name="landscape_single_row_taskbar_desc">وضع شريط العناوين والأزرار الدائرية وشريط المهام في صف واحد عند تدوير الشاشة</string>
     <string name="privacy_security">الخصوصية والأمان</string>
     <string name="privacy_security_desc">ملفات تعريف الارتباط، السجل، أذونات المواقع والحماية من التتبع</string>
     <string name="ad_blocking">حظر الإعلانات</string>
@@ -29,7 +31,7 @@
     <string name="scripts_addons">البرمجيات النصية</string>
     <string name="scripts_addons_desc">نصوص المستخدم المخصصة (.user.js)</string>
     <string name="about">حول</string>
-    <string name="about_desc">متصفح Ren الإصدار 0.1.0-beta</string>
+    <string name="about_desc">متصفح Ren الإصدار 0.2.0-beta</string>
     <string name="whats_new">ما الجديد</string>
     <string name="close">إغلاق</string>
     <string name="back">رجوع</string>
@@ -241,4 +243,31 @@
     <string name="retry">إعادة المحاولة</string>
     <string name="no_internet_error">لا يوجد اتصال بالإنترنت</string>
     <string name="delete">حذف</string>
+    <string name="github">GitHub</string>
+    <string name="github_desc">تابع المطور على GitHub لمزيد من التحديثات</string>
+    <string name="threads">Threads</string>
+    <string name="threads_desc">تابع المطور على Threads لمزيد من التحديثات</string>
+    <string name="github_io">Github.io</string>
+    <string name="github_io_desc">زيارة موقع المطور الشخصي ومعرض أعماله</string>
+    <string name="google">Google</string>
+    <string name="google_desc">تابع المطور على Google لمزيد من التحديثات</string>
+    <string name="whats_new_release_date">8 ديسمبر 2026</string>
+    <string name="whats_new_recent_updates">أحدث التحديثات والتحسينات</string>
+    <string name="whats_new_item_performance">كما هو الحال دائمًا، قمنا بتضمين تحسينات في الأداء لتجربة تطبيق أفضل. شكرًا لاختيارك Ren Browser!</string>
+    <string name="release_notes">ملاحظات الإصدار</string>
+
+    <!-- Auto Update -->
+    <string name="download">تنزيل</string>
+    <string name="dismiss">إلغاء</string>
+    <string name="run_in_background">التشغيل في الخلفية</string>
+    <string name="check_update_failed">فشل التحقق من وجود تحديث جديد</string>
+    <string name="file_unavailable">هذا الملف لم يعد متاحاً</string>
+    <string name="update_downloaded_title">تم تنزيل التحديث</string>
+    <string name="update_downloaded_desc">تم تنزيل التحديث (%1$s) وهو جاهز للتثبيت. اضغط للتثبيت.</string>
+    <string name="install_update">تثبيت التحديث</string>
+    <string name="update_channel_desc">ثبّت الإصدارات التجريبية لمعاينة الميزات والتغييرات الجديدة.\n\nقد تكون هناك بعض المشاكل في الاستقرار في هذه الإصدارات، لذا لا تتردد في إرسال ملاحظاتك لمساعدتنا على تحسين التطبيق مستقبلاً.</string>
+    <string name="update_notification_channel_name">تحديثات التطبيق</string>
+    <string name="update_notification_channel_desc">إشعارات حول توفر إصدارات وتحديثات جديدة للتطبيق</string>
+    <string name="update_available_title">يتوفر تحديث جديد: %s</string>
+    <string name="update_available_desc">يتوفر إصدار جديد من متصفح Ren Browser. اضغط هنا للتنزيل والتثبيت.</string>
 </resources>

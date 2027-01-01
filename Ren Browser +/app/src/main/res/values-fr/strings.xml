@@ -29,7 +29,7 @@
     <string name="scripts_addons">Scripts</string>
     <string name="scripts_addons_desc">Custom user scripts (.user.js)</string>
     <string name="about">À propos</string>
-    <string name="about_desc">Ren Browser version 0.1.0-beta</string>
+    <string name="about_desc">Ren Browser version 0.2.0-beta</string>
     <string name="whats_new">What\'s new</string>
     <string name="close">Fermer</string>
     <string name="back">Retour</string>
@@ -252,4 +252,31 @@
     <string name="retry">Réessayer</string>
     <string name="no_internet_error">Pas de connexion Internet</string>
     <string name="delete">Supprimer</string>
+    <string name="github">GitHub</string>
+    <string name="github_desc">suivez le développeur sur GitHub pour plus de mises à jour</string>
+    <string name="threads">Threads</string>
+    <string name="threads_desc">suivez le développeur sur Threads pour plus de mises à jour</string>
+    <string name="github_io">Github.io</string>
+    <string name="github_io_desc">visiter le portfolio et le site web du développeur</string>
+    <string name="google">Google</string>
+    <string name="google_desc">suivez le développeur sur Google pour plus de mises à jour</string>
+    <string name="whats_new_release_date">8 décembre 2026</string>
+    <string name="whats_new_recent_updates">Mises à jour et améliorations récentes</string>
+    <string name="whats_new_item_performance">Comme toujours, nous avons inclus des améliorations de performances pour une meilleure expérience. Merci d\'avoir choisi Ren Browser + !</string>
+    <string name="release_notes">Notes de version</string>
+
+    <!-- Auto Update -->
+    <string name="download">Télécharger</string>
+    <string name="dismiss">Annuler</string>
+    <string name="run_in_background">Exécuter en arrière-plan</string>
+    <string name="check_update_failed">Échec de la vérification des mises à jour</string>
+    <string name="file_unavailable">Ce fichier n\'est plus disponible</string>
+    <string name="update_downloaded_title">Mise à jour téléchargée</string>
+    <string name="update_downloaded_desc">Mise à jour téléchargée (%1$s) et prête à être installée. Appuyez pour installer.</string>
+    <string name="install_update">Installer la mise à jour</string>
+    <string name="update_channel_desc">Installez les versions bêta pour découvrir les nouvelles fonctionnalités.\n\nCes versions peuvent présenter une certaine instabilité ; n\'hésitez pas à nous faire part de vos retours afin d\'améliorer l\'application.</string>
+    <string name="update_notification_channel_name">Mises à jour de l\'application</string>
+    <string name="update_notification_channel_desc">Notifications concernant les nouvelles versions de Ren Browser +</string>
+    <string name="update_available_title">Nouvelle mise à jour disponible : %s</string>
+    <string name="update_available_desc">Une nouvelle version de Ren Browser + est disponible. Appuyez pour télécharger et installer.</string>
 </resources>

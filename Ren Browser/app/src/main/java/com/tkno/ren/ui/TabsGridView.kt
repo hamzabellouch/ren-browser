@@ -100,6 +100,8 @@ fun TabsGridView(
     onNewTab: (isIncognito: Boolean) -> Unit,
     onCloseAllIncognito: (() -> Unit)? = null,
     openToken: Long = 0L,
+    isVisible: Boolean = true,
+    isSandbox: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val activeTab = tabs.find { it.id == activeTabId } ?: tabs.firstOrNull()
@@ -168,7 +170,7 @@ fun TabsGridView(
         }
     }
 
-    BackHandler(enabled = true) {
+    BackHandler(enabled = isVisible) {
         val tab = tabs.find { it.id == activeTabId } ?: tabs.firstOrNull()
         if (tab != null) {
             handleTabSelect(tab)
@@ -393,7 +395,7 @@ fun TabsGridView(
                                 modifier = Modifier
                                     .height(48.dp)
                                     .clip(RoundedCornerShape(percent = 50))
-                                    .clickable { onCloseAllIncognito() }
+                                    .clickable { if (!isTransitioning) onCloseAllIncognito() }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -534,6 +536,7 @@ fun TabsGridView(
                             TabGridCard(
                                 tab = tab,
                                 isActive = isActive,
+                                isSandbox = isSandbox,
                                 onSelect = { handleTabSelect(tab) },
                                 onClose = { onCloseTab(tab) },
                                 modifier = Modifier
@@ -749,6 +752,7 @@ fun TabsGridView(
 private fun TabGridCard(
     tab: WebTab,
     isActive: Boolean,
+    isSandbox: Boolean = false,
     onSelect: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -777,15 +781,17 @@ private fun TabGridCard(
     val dismissTargetPx = with(density) { 260.dp.toPx() }
 
     val context = LocalContext.current
-    var tabFavicon by remember(tab.id, tab.url, tab.favicon) {
-        mutableStateOf(tab.favicon ?: FaviconManager.getFavicon(context, tab.url))
+    var tabFavicon by remember(tab.id, tab.url, tab.favicon, isSandbox) {
+        mutableStateOf(
+            tab.favicon ?: if (!tab.isIncognito && !isSandbox) FaviconManager.getFavicon(context, tab.url) else null
+        )
     }
     val knownIconRes = remember(tab.url) {
         FaviconManager.getKnownIconRes(tab.url)
     }
 
-    LaunchedEffect(tab.id, tab.url) {
-        if (tabFavicon == null && knownIconRes == null && tab.url.isNotBlank() && tab.url != "about:blank") {
+    LaunchedEffect(tab.id, tab.url, isSandbox) {
+        if (!tab.isIncognito && !isSandbox && tabFavicon == null && knownIconRes == null && tab.url.isNotBlank() && tab.url != "about:blank") {
             FaviconManager.loadFaviconAsync(context, tab.url) { loadedBitmap ->
                 tabFavicon = loadedBitmap
             }

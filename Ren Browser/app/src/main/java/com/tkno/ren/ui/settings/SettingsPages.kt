@@ -141,6 +141,7 @@ import com.tkno.ren.util.SandboxManager
 import com.tkno.ren.util.ScriptManager
 import com.tkno.ren.util.SearchEngineManager
 import com.tkno.ren.util.SiteConfigManager
+import com.tkno.ren.util.ToastUtil
 import androidx.compose.material.icons.outlined.Http
 import com.tkno.ren.BuildConfig
 import com.tkno.ren.util.UserAgentManager
@@ -169,6 +170,7 @@ fun SettingsHost(
     initialScreen: String = "main",
     onClose: () -> Unit,
     onClearData: () -> Unit,
+    onClearDataOptions: (Set<String>) -> Unit = { onClearData() },
     onUserAgentChanged: () -> Unit
 ) {
     val screenStack = remember { mutableStateListOf(initialScreen) }
@@ -193,14 +195,14 @@ fun SettingsHost(
     when (currentScreen) {
         "main" -> SettingsPage(onNavigateBack = navigateBack, onNavigateTo = navigateTo)
         "general" -> GeneralSettingsPage(onBack = navigateBack, onNavigateTo = navigateTo, onClearData = onClearData)
-        "network_identity" -> NetworkIdentitySettingsPage(onBack = navigateBack, onNavigateTo = navigateTo, onClearData = onClearData)
+        "network_identity" -> NetworkIdentitySettingsPage(onBack = navigateBack, onNavigateTo = navigateTo, onClearData = onClearData, onClearDataOptions = onClearDataOptions)
         "anti_fingerprint" -> AntiFingerprintSettingsPage(onBack = navigateBack)
         "webrtc" -> WebRtcSettingsPage(onBack = navigateBack)
         "appearance" -> AppearancePreferences(onNavigateBack = navigateBack, onNavigateTo = navigateTo)
         "dark_theme" -> DarkThemePreferences(onNavigateBack = navigateBack)
         "languages" -> LanguagesPage(onNavigateBack = navigateBack)
         "interface_interaction" -> InterfaceInteractionSettingsPage(onBack = navigateBack)
-        "privacy" -> PrivacySettingsPage(onBack = navigateBack, onNavigateTo = navigateTo, onClearData = onClearData)
+        "privacy" -> PrivacySettingsPage(onBack = navigateBack, onNavigateTo = navigateTo, onClearData = onClearData, onClearDataOptions = onClearDataOptions)
         "ad_blocking" -> AdBlockingSettingsPage(onBack = navigateBack, onNavigateTo = navigateTo)
         "custom_filters" -> CustomFiltersPage(onBack = navigateBack)
         "filter_subscriptions" -> FilterSubscriptionsPage(onBack = navigateBack)
@@ -213,7 +215,8 @@ fun SettingsHost(
         "site_permissions" -> SitePermissionsPage(onBack = navigateBack)
         "sandbox" -> SandboxSettingsPage(onBack = navigateBack, onPurgeData = onClearData)
         "scripts" -> ScriptsSettingsPage(onBack = navigateBack)
-        "about" -> AboutSettingsPage(onBack = navigateBack)
+        "about" -> AboutSettingsPage(onBack = navigateBack, onNavigateToCredits = { navigateTo("credits") })
+        "credits" -> com.tkno.ren.ui.menu.CreditsPage(onNavigateBack = navigateBack)
         else -> SettingsPage(onNavigateBack = navigateBack, onNavigateTo = navigateTo)
     }
 }
@@ -266,7 +269,7 @@ fun SettingsPage(
                             } else {
                                 resources.getString(R.string.sandbox_disabled_msg)
                             }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
                         }
                     },
                     onClick = { onNavigateTo("sandbox") }
@@ -397,7 +400,7 @@ fun openDefaultBrowserSettings(context: Context) {
             try {
                 context.startActivity(Intent(Settings.ACTION_SETTINGS))
             } catch (e3: Throwable) {
-                Toast.makeText(context, "Cannot open default app settings", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, "Cannot open default app settings", Toast.LENGTH_SHORT)
             }
         }
     }
@@ -434,9 +437,9 @@ fun GeneralSettingsPage(
         isDefaultBrowser = isAppDefaultBrowser(context)
     }
 
-    var isNotificationsEnabled by remember { mutableStateOf(true) }
-    var isPrivateModeEnabled by remember { mutableStateOf(false) }
-    var isPreviewDisabled by remember { mutableStateOf(false) }
+    var isNotificationsEnabled by remember { mutableStateOf(prefs.getBoolean("notifications_enabled", true)) }
+    var isPreviewDisabled by remember { mutableStateOf(prefs.getBoolean("disable_link_preview", false)) }
+    var showHomepageDialog by remember { mutableStateOf(false) }
     var restoreTabsOption by remember {
         mutableStateOf(prefs.getString("restore_tabs_on_startup", "Don't restore") ?: "Don't restore")
     }
@@ -494,7 +497,7 @@ fun GeneralSettingsPage(
             )
             downloadLocationType = "custom"
             downloadLocationName = finalDisplayName
-            Toast.makeText(context, "Download location set to $finalDisplayName", Toast.LENGTH_SHORT).show()
+            ToastUtil.show(context, "Download location set to $finalDisplayName", Toast.LENGTH_SHORT)
         }
     }
 
@@ -516,7 +519,11 @@ fun GeneralSettingsPage(
                     description = "Receive notifications when background operations complete",
                     icon = if (isNotificationsEnabled) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
                     isChecked = isNotificationsEnabled,
-                    onClick = { isNotificationsEnabled = !isNotificationsEnabled }
+                    onClick = {
+                        val nv = !isNotificationsEnabled
+                        isNotificationsEnabled = nv
+                        prefs.edit().putBoolean("notifications_enabled", nv).apply()
+                    }
                 )
             }
 
@@ -526,20 +533,15 @@ fun GeneralSettingsPage(
             }
             item {
                 PreferenceSwitch(
-                    title = "Private Mode",
-                    description = "Do not save browsing history or previous sessions",
-                    icon = Icons.Outlined.HistoryToggleOff,
-                    isChecked = isPrivateModeEnabled,
-                    onClick = { isPrivateModeEnabled = !isPrivateModeEnabled }
-                )
-            }
-            item {
-                PreferenceSwitch(
                     title = "Disable preview",
-                    description = "Hide media previews to improve performance",
+                    description = "Hide link preview option from long-press context menus",
                     icon = if (isPreviewDisabled) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                     isChecked = isPreviewDisabled,
-                    onClick = { isPreviewDisabled = !isPreviewDisabled }
+                    onClick = {
+                        val nv = !isPreviewDisabled
+                        isPreviewDisabled = nv
+                        prefs.edit().putBoolean("disable_link_preview", nv).apply()
+                    }
                 )
             }
 
@@ -554,7 +556,7 @@ fun GeneralSettingsPage(
                     icon = Icons.Outlined.OpenInBrowser,
                     onClick = {
                         if (isDefaultBrowser) {
-                            Toast.makeText(context, "Ren is already your default browser", Toast.LENGTH_SHORT).show()
+                            ToastUtil.show(context, "Ren is already your default browser", Toast.LENGTH_SHORT)
                         } else {
                             val intent = getDefaultBrowserIntent(context)
                             if (intent != null) {
@@ -595,7 +597,7 @@ fun GeneralSettingsPage(
                     title = "Homepage",
                     description = "Default blank page",
                     onClick = {
-                        Toast.makeText(context, "Homepage: Default", Toast.LENGTH_SHORT).show()
+                        showHomepageDialog = true
                     }
                 )
             }
@@ -650,7 +652,7 @@ fun GeneralSettingsPage(
                             isSelected = restoreTabsOption == option,
                             onClick = {
                                 restoreTabsOption = option
-                                prefs.edit().putString("restore_tabs_on_startup", option).apply()
+                                com.tkno.ren.util.TabSessionManager.setRestoreTabsStartupOption(context, option)
                                 showRestoreTabsDialog = false
                             }
                         )
@@ -792,9 +794,13 @@ fun GeneralSettingsPage(
                 TextButton(
                     onClick = {
                         if (customSearchName.isNotBlank() && customSearchUrl.isNotBlank()) {
-                            SearchEngineManager.setCustomSearchEngine(context, customSearchName, customSearchUrl)
-                            selectedSearchEngine = SearchEngineManager.getSelectedSearchEngine(context)
-                            showCustomSearchDialog = false
+                            val saved = SearchEngineManager.setCustomSearchEngine(context, customSearchName, customSearchUrl)
+                            if (saved) {
+                                selectedSearchEngine = SearchEngineManager.getSelectedSearchEngine(context)
+                                showCustomSearchDialog = false
+                            } else {
+                                ToastUtil.show(context, "Please enter a valid http:// or https:// search URL", Toast.LENGTH_SHORT)
+                            }
                         }
                     },
                     enabled = customSearchName.isNotBlank() && customSearchUrl.isNotBlank()
@@ -805,6 +811,19 @@ fun GeneralSettingsPage(
             dismissButton = {
                 TextButton(onClick = { showCustomSearchDialog = false }) {
                     Text(text = stringResource(id = R.string.cancel), color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        )
+    }
+
+    if (showHomepageDialog) {
+        AlertDialog(
+            onDismissRequest = { showHomepageDialog = false },
+            title = { Text("Homepage") },
+            text = { Text("Ren Browser uses its built-in quick-access start page as the default homepage for new tabs.") },
+            confirmButton = {
+                TextButton(onClick = { showHomepageDialog = false }) {
+                    Text("OK")
                 }
             }
         )
@@ -980,7 +999,8 @@ fun GeneralSettingsPage(
 fun NetworkIdentitySettingsPage(
     onBack: () -> Unit,
     onNavigateTo: (String) -> Unit,
-    onClearData: () -> Unit
+    onClearData: () -> Unit,
+    onClearDataOptions: (Set<String>) -> Unit = { onClearData() }
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -1790,6 +1810,9 @@ fun InterfaceInteractionSettingsPage(onBack: () -> Unit) {
     var useClassicTaskbar by remember { 
         mutableStateOf(prefs.getBoolean("use_classic_taskbar", false)) 
     }
+    var landscapeSingleRow by remember {
+        mutableStateOf(prefs.getBoolean("landscape_single_row_taskbar", false))
+    }
 
     // الاستماع للتغييرات الفورية على SharedPreferences
     DisposableEffect(prefs) {
@@ -1798,28 +1821,13 @@ fun InterfaceInteractionSettingsPage(onBack: () -> Unit) {
                 hideLabels = p.getBoolean("hide_navigation_labels", false)
             } else if (key == "use_classic_taskbar") {
                 useClassicTaskbar = p.getBoolean("use_classic_taskbar", false)
+            } else if (key == "landscape_single_row_taskbar") {
+                landscapeSingleRow = p.getBoolean("landscape_single_row_taskbar", false)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose {
             prefs.unregisterOnSharedPreferenceChangeListener(listener)
-        }
-    }
-
-    var isShowFullUrlOn by remember { 
-        mutableStateOf(SiteConfigManager.isShowFullUrlEnabled(context)) 
-    }
-
-    val siteConfigPrefs = remember { SiteConfigManager.getPrefs(context) }
-    DisposableEffect(siteConfigPrefs) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
-            if (key == SiteConfigManager.KEY_SHOW_FULL_URL) {
-                isShowFullUrlOn = p.getBoolean(SiteConfigManager.KEY_SHOW_FULL_URL, false)
-            }
-        }
-        siteConfigPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose {
-            siteConfigPrefs.unregisterOnSharedPreferenceChangeListener(listener)
         }
     }
 
@@ -1862,19 +1870,16 @@ fun InterfaceInteractionSettingsPage(onBack: () -> Unit) {
                 }
             )
 
-            // عنوان فرعي لقسم شريط العناوين (Address Bar)
-            PreferenceSubtitle(text = stringResource(R.string.address_bar_and_navigation))
-
-            // 3. خيار إظهار عنوان URL الكامل
+            // 3. خيار صف واحد في الوضع الأفقي (Single-row taskbar in landscape)
             PreferenceSwitch(
-                title = stringResource(R.string.show_full_urls),
-                description = stringResource(R.string.show_full_urls_desc),
-                icon = Icons.Outlined.Http,
-                isChecked = isShowFullUrlOn,
+                title = stringResource(R.string.landscape_single_row_taskbar),
+                description = stringResource(R.string.landscape_single_row_taskbar_desc),
+                icon = Icons.Outlined.Dashboard,
+                isChecked = landscapeSingleRow,
                 onClick = {
-                    val newValue = !isShowFullUrlOn
-                    isShowFullUrlOn = newValue
-                    SiteConfigManager.setShowFullUrlEnabled(context, newValue)
+                    val newValue = !landscapeSingleRow
+                    landscapeSingleRow = newValue
+                    prefs.edit().putBoolean("landscape_single_row_taskbar", newValue).apply()
                 }
             )
         }
@@ -1890,10 +1895,21 @@ fun InterfaceAndInteractionPage(onNavigateBack: () -> Unit) = InterfaceInteracti
 fun PrivacySettingsPage(
     onBack: () -> Unit,
     onNavigateTo: (String) -> Unit = {},
-    onClearData: () -> Unit
+    onClearData: () -> Unit,
+    onClearDataOptions: (Set<String>) -> Unit = { onClearData() }
 ) {
     val context = LocalContext.current
-    var clearOnExit by remember { mutableStateOf(false) }
+    var clearOnExitOptions by remember {
+        mutableStateOf(ClearDataDialog.getClearOnExitOptions(context))
+    }
+    var showClearOnExitDialog by remember { mutableStateOf(false) }
+    val tempClearOnExitOptions = remember(showClearOnExitDialog) {
+        mutableStateListOf<String>().apply {
+            if (showClearOnExitDialog) {
+                addAll(clearOnExitOptions)
+            }
+        }
+    }
     var showClearBrowsingDataDialog by remember { mutableStateOf(false) }
 
     BasePreferencePage(
@@ -1913,20 +1929,32 @@ fun PrivacySettingsPage(
                 )
             }
             item {
-                PreferenceSwitch(
+                val clearOnExitDesc = if (clearOnExitOptions.isEmpty()) {
+                    "None"
+                } else {
+                    ClearDataDialog.ALL_OPTIONS
+                        .filter { clearOnExitOptions.contains(it.key) }
+                        .joinToString(", ") { it.label }
+                }
+                PreferenceItem(
                     title = "Clear data on exit",
-                    description = "Automatically clear selected data when browser closes",
+                    description = clearOnExitDesc,
                     icon = Icons.Outlined.CleaningServices,
-                    isChecked = clearOnExit,
-                    onClick = { clearOnExit = !clearOnExit }
+                    onClick = { showClearOnExitDialog = true }
                 )
             }
             item {
                 PreferenceItem(
                     title = "Password manager",
-                    description = "Save and autofill passwords securely",
+                    description = "Disabled for privacy (passwords are not stored locally)",
                     icon = Icons.Outlined.Password,
-                    onClick = {}
+                    onClick = {
+                        Toast.makeText(
+                            context,
+                            "Built-in password storage is disabled for privacy in this build",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 )
             }
             item {
@@ -1945,8 +1973,85 @@ fun PrivacySettingsPage(
     if (showClearBrowsingDataDialog) {
         ClearBrowsingDataDialog(
             onDismissRequest = { showClearBrowsingDataDialog = false },
-            onConfirm = { _ ->
-                onClearData()
+            onConfirm = { selectedOptions ->
+                onClearDataOptions(selectedOptions)
+            }
+        )
+    }
+
+    if (showClearOnExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearOnExitDialog = false },
+            title = {
+                Text(
+                    text = "Clear data on exit",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ClearDataDialog.ALL_OPTIONS.forEach { option ->
+                        val isChecked = tempClearOnExitOptions.contains(option.key)
+                        Surface(
+                            onClick = {
+                                if (isChecked) {
+                                    tempClearOnExitOptions.remove(option.key)
+                                } else {
+                                    tempClearOnExitOptions.add(option.key)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color.Transparent
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        if (checked) {
+                                            tempClearOnExitOptions.add(option.key)
+                                        } else {
+                                            tempClearOnExitOptions.remove(option.key)
+                                        }
+                                    }
+                                )
+                                Spacer(modifier = Modifier.padding(start = 12.dp))
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val newSet = tempClearOnExitOptions.toSet()
+                        clearOnExitOptions = newSet
+                        ClearDataDialog.saveClearOnExitOptions(context, newSet)
+                        showClearOnExitDialog = false
+                    }
+                ) {
+                    Text(
+                        text = "OK",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearOnExitDialog = false }) {
+                    Text(
+                        text = stringResource(id = R.string.cancel),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         )
     }
@@ -1991,7 +2096,7 @@ fun AdBlockingSettingsPage(
                             showMenu = false
                             AdBlockManager.resetStats(context)
                             statsSubtitle = AdBlockManager.getFormattedStatsSubtitle(context)
-                            Toast.makeText(context, "Statistics cleared", Toast.LENGTH_SHORT).show()
+                            ToastUtil.show(context, "Statistics cleared", Toast.LENGTH_SHORT)
                         }
                     )
                 }
@@ -2016,6 +2121,18 @@ fun AdBlockingSettingsPage(
                 )
             }
             item {
+                PreferenceSwitch(
+                    title = "Anti-adblock",
+                    description = "Prevent websites from detecting adblock and bypass anti-adblock popups",
+                    icon = Icons.Outlined.Security,
+                    isChecked = isAntiAdblockOn,
+                    onClick = {
+                        isAntiAdblockOn = !isAntiAdblockOn
+                        AdBlockManager.setAntiAdblockEnabled(context, isAntiAdblockOn)
+                    }
+                )
+            }
+            item {
                 PreferenceItem(
                     title = "Custom filters",
                     description = "Custom rules and marked ads",
@@ -2029,18 +2146,6 @@ fun AdBlockingSettingsPage(
                     description = "Subscribe to EasyList and Adblock Plus filter lists",
                     icon = Icons.Outlined.Subscriptions,
                     onClick = { onNavigateTo("filter_subscriptions") }
-                )
-            }
-            item {
-                PreferenceSwitch(
-                    title = "Anti-adblock",
-                    description = "Prevent websites from detecting adblock and bypass anti-adblock popups",
-                    icon = Icons.Outlined.Security,
-                    isChecked = isAntiAdblockOn,
-                    onClick = {
-                        isAntiAdblockOn = !isAntiAdblockOn
-                        AdBlockManager.setAntiAdblockEnabled(context, isAntiAdblockOn)
-                    }
                 )
             }
         }
@@ -2066,7 +2171,7 @@ fun CustomFiltersPage(onBack: () -> Unit) {
             }
             IconButton(onClick = {
                 AdBlockManager.setCustomFilters(context, filterText)
-                Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, "Saved", Toast.LENGTH_SHORT)
             }) {
                 Icon(
                     imageVector = Icons.Outlined.Save,
@@ -2131,9 +2236,8 @@ fun FilterSubscriptionsPage(onBack: () -> Unit) {
         subscriptions.addAll(AdBlockManager.getSubscriptions(context))
     }
 
-    remember {
+    LaunchedEffect(Unit) {
         refreshSubs()
-        true
     }
 
     var showAddDialog by remember { mutableStateOf(false) }
@@ -2154,14 +2258,14 @@ fun FilterSubscriptionsPage(onBack: () -> Unit) {
                 IconButton(
                     onClick = {
                         isUpdating = true
-                        Toast.makeText(context, "Updating filter subscriptions...", Toast.LENGTH_SHORT).show()
+                        ToastUtil.show(context, "Updating filter subscriptions...", Toast.LENGTH_SHORT)
                         AdBlockManager.updateAllSubscriptions(
                             context = context,
                             onProgress = { _, _ -> },
                             onComplete = {
                                 isUpdating = false
                                 refreshSubs()
-                                Toast.makeText(context, "Filter subscriptions updated", Toast.LENGTH_SHORT).show()
+                                ToastUtil.show(context, "Filter subscriptions updated", Toast.LENGTH_SHORT)
                             }
                         )
                     }
@@ -2184,7 +2288,7 @@ fun FilterSubscriptionsPage(onBack: () -> Unit) {
             item {
                 PreferenceSubtitle(text = "Active Subscriptions")
             }
-            items(subscriptions) { sub ->
+            items(subscriptions, key = { it.id }) { sub ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -2242,7 +2346,7 @@ fun FilterSubscriptionsPage(onBack: () -> Unit) {
                         AdBlockManager.deleteSubscription(context, target.id)
                         refreshSubs()
                         subToDelete = null
-                        Toast.makeText(context, "Subscription deleted", Toast.LENGTH_SHORT).show()
+                        ToastUtil.show(context, "Subscription deleted", Toast.LENGTH_SHORT)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -2284,18 +2388,21 @@ fun FilterSubscriptionsPage(onBack: () -> Unit) {
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newUrl.isNotBlank()) {
-                            Toast.makeText(context, "Adding subscription & fetching rules...", Toast.LENGTH_SHORT).show()
+                        val cleaned = newUrl.trim()
+                        if (cleaned.isNotBlank() && AdBlockManager.isValidSubscriptionUrl(cleaned)) {
+                            ToastUtil.show(context, "Adding subscription & fetching rules...", Toast.LENGTH_SHORT)
                             AdBlockManager.addSubscription(
                                 context = context,
-                                url = newUrl.trim(),
+                                url = cleaned,
                                 title = newTitle.trim().ifBlank { null }
                             ) {
                                 refreshSubs()
-                                Toast.makeText(context, "Subscription rules downloaded and active", Toast.LENGTH_SHORT).show()
+                                ToastUtil.show(context, "Subscription rules downloaded and active", Toast.LENGTH_SHORT)
                             }
                             refreshSubs()
                             showAddDialog = false
+                        } else {
+                            ToastUtil.show(context, "Please enter a valid HTTPS filter list URL", Toast.LENGTH_SHORT)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
@@ -2321,8 +2428,16 @@ fun UserAgentSettingsPage(
 ) {
     val context = LocalContext.current
     var selectedTitle by remember { mutableStateOf(UserAgentManager.getSelectedTitle(context)) }
-    val allUas = remember { UserAgentManager.getAllUserAgents(context) }
+    var allUas by remember { mutableStateOf(UserAgentManager.getAllUserAgents(context)) }
+    var desktopModeTitle by remember { mutableStateOf(UserAgentManager.getDesktopModeTitle(context)) }
+    var showDesktopUaDialog by remember { mutableStateOf(false) }
     var isReductionOn by remember { mutableStateOf(UserAgentManager.isReductionEnabled(context)) }
+
+    LaunchedEffect(Unit) {
+        allUas = UserAgentManager.getAllUserAgents(context)
+        selectedTitle = UserAgentManager.getSelectedTitle(context)
+        desktopModeTitle = UserAgentManager.getDesktopModeTitle(context)
+    }
 
     BasePreferencePage(
         title = stringResource(id = R.string.user_agent),
@@ -2340,18 +2455,43 @@ fun UserAgentSettingsPage(
             item {
                 PreferenceSubtitle(text = "Available Identities")
             }
-            items(allUas) { uaItem ->
-                PreferenceRadio(
-                    title = uaItem.title,
-                    description = if (!uaItem.title.equals("Default", ignoreCase = true)) uaItem.userAgentString else null,
-                    isSelected = uaItem.title.equals(selectedTitle, ignoreCase = true),
-                    onClick = {
-                        selectedTitle = uaItem.title
-                        UserAgentManager.setSelectedTitle(context, uaItem.title)
-                        onUserAgentChanged()
-                        Toast.makeText(context, "Selected: ${uaItem.title}", Toast.LENGTH_SHORT).show()
+            items(allUas, key = { it.title }) { uaItem ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        PreferenceRadio(
+                            title = uaItem.title,
+                            description = if (!uaItem.title.equals("Default", ignoreCase = true)) uaItem.userAgentString else null,
+                            isSelected = uaItem.title.equals(selectedTitle, ignoreCase = true),
+                            onClick = {
+                                selectedTitle = uaItem.title
+                                UserAgentManager.setSelectedTitle(context, uaItem.title)
+                                onUserAgentChanged()
+                                ToastUtil.show(context, "Selected: ${uaItem.title}", Toast.LENGTH_SHORT)
+                            }
+                        )
                     }
-                )
+                    if (uaItem.isCustom) {
+                        IconButton(
+                            onClick = {
+                                UserAgentManager.deleteCustomUserAgent(context, uaItem.title)
+                                allUas = UserAgentManager.getAllUserAgents(context)
+                                selectedTitle = UserAgentManager.getSelectedTitle(context)
+                                onUserAgentChanged()
+                                ToastUtil.show(context, "Deleted: ${uaItem.title}", Toast.LENGTH_SHORT)
+                            },
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = "Delete custom user agent",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
             }
 
             item {
@@ -2360,9 +2500,9 @@ fun UserAgentSettingsPage(
             item {
                 PreferenceItem(
                     title = "User-agent in desktop mode",
-                    description = UserAgentManager.getDesktopModeTitle(context),
+                    description = desktopModeTitle,
                     icon = Icons.Outlined.Computer,
-                    onClick = {}
+                    onClick = { showDesktopUaDialog = true }
                 )
             }
             item {
@@ -2379,6 +2519,39 @@ fun UserAgentSettingsPage(
                 )
             }
         }
+    }
+
+    if (showDesktopUaDialog) {
+        val desktopOptions = allUas.filterNot { it.title.equals("Default", ignoreCase = true) }
+        AlertDialog(
+            onDismissRequest = { showDesktopUaDialog = false },
+            title = { Text("User-agent in desktop mode") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                ) {
+                    items(desktopOptions, key = { it.title }) { uaItem ->
+                        PreferenceRadio(
+                            title = uaItem.title,
+                            isSelected = uaItem.title.equals(desktopModeTitle, ignoreCase = true),
+                            onClick = {
+                                desktopModeTitle = uaItem.title
+                                UserAgentManager.setDesktopModeTitle(context, uaItem.title)
+                                onUserAgentChanged()
+                                showDesktopUaDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDesktopUaDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -2398,14 +2571,14 @@ fun NewUserAgentPage(
         actions = {
             IconButton(onClick = {
                 if (title.isBlank()) {
-                    Toast.makeText(context, "Please enter a title", Toast.LENGTH_SHORT).show()
+                    ToastUtil.show(context, "Please enter a title", Toast.LENGTH_SHORT)
                     return@IconButton
                 }
                 val finalUa = if (uaString.isNotBlank()) uaString.trim() else title.trim()
                 UserAgentManager.addCustomUserAgent(context, title.trim(), finalUa)
                 UserAgentManager.setSelectedTitle(context, title.trim())
                 onUserAgentSaved()
-                Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, "Saved", Toast.LENGTH_SHORT)
                 onBack()
             }) {
                 Icon(
@@ -2444,6 +2617,13 @@ fun NewUserAgentPage(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdvancedSettingsPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE) }
+    var isRemoteDebuggingEnabled by remember {
+        mutableStateOf(prefs.getBoolean("webview_remote_debugging", false))
+    }
+    var showHardwareInfoDialog by remember { mutableStateOf(false) }
+
     BasePreferencePage(
         title = stringResource(id = R.string.advanced_settings),
         onBack = onBack
@@ -2455,20 +2635,48 @@ fun AdvancedSettingsPage(onBack: () -> Unit) {
             item {
                 PreferenceItem(
                     title = "Hardware acceleration",
-                    description = "Enabled",
+                    description = "Enabled by Android system WebView",
                     icon = Icons.Outlined.Build,
-                    onClick = {}
+                    onClick = { showHardwareInfoDialog = true }
                 )
             }
             item {
-                PreferenceItem(
-                    title = "Developer options",
-                    description = "WebView remote debugging and inspection",
+                PreferenceSwitch(
+                    title = "Developer options (WebView debugging)",
+                    description = if (isRemoteDebuggingEnabled) {
+                        "Remote debugging enabled — disable when finished"
+                    } else {
+                        "Allow USB remote inspection via chrome://inspect"
+                    },
                     icon = Icons.Outlined.Code,
-                    onClick = {}
+                    isChecked = isRemoteDebuggingEnabled,
+                    onClick = {
+                        val nv = !isRemoteDebuggingEnabled
+                        isRemoteDebuggingEnabled = nv
+                        prefs.edit().putBoolean("webview_remote_debugging", nv).apply()
+                        android.webkit.WebView.setWebContentsDebuggingEnabled(nv)
+                        Toast.makeText(
+                            context,
+                            if (nv) "WebView remote debugging enabled" else "WebView remote debugging disabled",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 )
             }
         }
+    }
+
+    if (showHardwareInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showHardwareInfoDialog = false },
+            title = { Text("Hardware acceleration") },
+            text = { Text("Hardware-accelerated rendering is managed automatically by Android WebView for smooth scrolling and video playback.") },
+            confirmButton = {
+                TextButton(onClick = { showHardwareInfoDialog = false }) {
+                    Text("OK")
+                }
+            }
+        )
     }
 }
 
@@ -2482,6 +2690,7 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
     var showAddCodeDialog by remember { mutableStateOf(false) }
     var scriptToDelete by remember { mutableStateOf<UserScript?>(null) }
     var viewingScript by remember { mutableStateOf<UserScript?>(null) }
+    var pendingScriptInstallCode by remember { mutableStateOf<Pair<UserScript, String>?>(null) }
     var isUpdatingScripts by remember { mutableStateOf(false) }
 
     val refreshScripts = {
@@ -2489,9 +2698,8 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
         scripts.addAll(ScriptManager.getScripts(context))
     }
 
-    remember {
+    LaunchedEffect(Unit) {
         refreshScripts()
-        true
     }
 
     val scriptFilePicker = rememberLauncherForActivityResult(
@@ -2499,16 +2707,29 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
     ) { uri ->
         if (uri != null) {
             try {
+                val maxChars = 2 * 1024 * 1024 // 2 MB cap
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val code = stream.bufferedReader().readText()
+                    val code = stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(4096)
+                        while (true) {
+                            val read = reader.read(buf)
+                            if (read == -1) break
+                            if (sb.length + read > maxChars) {
+                                ToastUtil.show(context, "Script file exceeds 2 MB limit", Toast.LENGTH_LONG)
+                                return@rememberLauncherForActivityResult
+                            }
+                            sb.append(buf, 0, read)
+                        }
+                        sb.toString()
+                    }
                     if (code.isNotBlank()) {
-                        val added = ScriptManager.addScript(context, code)
-                        refreshScripts()
-                        Toast.makeText(context, "Script \"${added.name}\" installed", Toast.LENGTH_SHORT).show()
+                        val parsed = ScriptManager.parseScriptMetadata(code)
+                        pendingScriptInstallCode = parsed to code
                     }
                 }
             } catch (e: Exception) {
-                Toast.makeText(context, "Failed to read script file: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, "Failed to read script file: ${e.localizedMessage}", Toast.LENGTH_SHORT)
             }
         }
     }
@@ -2521,16 +2742,16 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
                 onClick = {
                     if (!isUpdatingScripts) {
                         isUpdatingScripts = true
-                        Toast.makeText(context, "Checking for script updates...", Toast.LENGTH_SHORT).show()
+                        ToastUtil.show(context, "Checking for script updates...", Toast.LENGTH_SHORT)
                         ScriptManager.updateAllScripts(context) { updatedCount, totalOnlineCount ->
                             isUpdatingScripts = false
                             refreshScripts()
                             if (totalOnlineCount == 0) {
-                                Toast.makeText(context, "Scripts reloaded (no URL-based scripts)", Toast.LENGTH_SHORT).show()
+                                ToastUtil.show(context, "Scripts reloaded (no URL-based scripts)", Toast.LENGTH_SHORT)
                             } else if (updatedCount > 0) {
-                                Toast.makeText(context, "Updated $updatedCount of $totalOnlineCount script(s)", Toast.LENGTH_SHORT).show()
+                                ToastUtil.show(context, "Updated $updatedCount of $totalOnlineCount script(s)", Toast.LENGTH_SHORT)
                             } else {
-                                Toast.makeText(context, "All $totalOnlineCount script(s) are up to date", Toast.LENGTH_SHORT).show()
+                                ToastUtil.show(context, "All $totalOnlineCount script(s) are up to date", Toast.LENGTH_SHORT)
                             }
                         }
                     }
@@ -2617,7 +2838,7 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
                     )
                 }
             } else {
-                items(scripts) { script ->
+                items(scripts, key = { it.id }) { script ->
                     val matchesStr = if (script.matchPatterns.contains("*") || script.matchPatterns.contains("*://*/*")) {
                         "All sites"
                     } else {
@@ -2679,7 +2900,7 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
             text = {
                 Column {
                     Text(
-                        text = "Enter direct URL to .user.js script:",
+                        text = "Enter direct HTTPS URL to .user.js script:",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2698,15 +2919,15 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
                     onClick = {
                         if (scriptUrl.isNotBlank()) {
                             isDownloading = true
-                            Toast.makeText(context, "Downloading script...", Toast.LENGTH_SHORT).show()
+                            ToastUtil.show(context, "Downloading script...", Toast.LENGTH_SHORT)
                             ScriptManager.downloadScriptFromUrl(context, scriptUrl) { result ->
                                 isDownloading = false
                                 showAddUrlDialog = false
                                 if (result != null) {
                                     refreshScripts()
-                                    Toast.makeText(context, "Script \"${result.name}\" installed", Toast.LENGTH_SHORT).show()
+                                    ToastUtil.show(context, "Script \"${result.name}\" installed", Toast.LENGTH_SHORT)
                                 } else {
-                                    Toast.makeText(context, "Failed to download or parse script", Toast.LENGTH_SHORT).show()
+                                    ToastUtil.show(context, "Failed to download or parse script", Toast.LENGTH_SHORT)
                                 }
                             }
                         }
@@ -2759,7 +2980,7 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
                             val added = ScriptManager.addScript(context, scriptCode)
                             refreshScripts()
                             showAddCodeDialog = false
-                            Toast.makeText(context, "Script \"${added.name}\" created & active", Toast.LENGTH_SHORT).show()
+                            ToastUtil.show(context, "Script \"${added.name}\" created & active", Toast.LENGTH_SHORT)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
@@ -2821,13 +3042,13 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
                     if (!target.sourceUrl.isNullOrBlank()) {
                         TextButton(
                             onClick = {
-                                Toast.makeText(context, "Updating \"${target.name}\"...", Toast.LENGTH_SHORT).show()
+                                ToastUtil.show(context, "Updating \"${target.name}\"...", Toast.LENGTH_SHORT)
                                 ScriptManager.updateScript(context, target) { success, msg ->
                                     refreshScripts()
                                     if (success) {
                                         viewingScript = ScriptManager.getScripts(context).find { it.id == target.id }
                                     }
-                                    Toast.makeText(context, msg ?: if (success) "Script updated" else "Update failed", Toast.LENGTH_SHORT).show()
+                                    ToastUtil.show(context, msg ?: if (success) "Script updated" else "Update failed", Toast.LENGTH_SHORT)
                                 }
                             }
                         ) {
@@ -2837,6 +3058,57 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
                     TextButton(onClick = { viewingScript = null }) {
                         Text("Close")
                     }
+                }
+            }
+        )
+    }
+
+    if (pendingScriptInstallCode != null) {
+        val (meta, rawCode) = pendingScriptInstallCode!!
+        AlertDialog(
+            onDismissRequest = { pendingScriptInstallCode = null },
+            title = { Text("Install user script?") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = "Only install scripts from sources you trust. User scripts can read and modify web pages you visit.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Name: ${meta.name}\nVersion: ${meta.version}\nMatches: ${meta.matchPatterns.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = rawCode.take(600),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val added = ScriptManager.addScript(context, rawCode)
+                        refreshScripts()
+                        pendingScriptInstallCode = null
+                        ToastUtil.show(context, "Script \"${added.name}\" installed", Toast.LENGTH_SHORT)
+                    }
+                ) {
+                    Text("Install")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingScriptInstallCode = null }) {
+                    Text("Cancel")
                 }
             }
         )
@@ -2854,7 +3126,7 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
                         ScriptManager.deleteScript(context, target.id)
                         refreshScripts()
                         scriptToDelete = null
-                        Toast.makeText(context, "Script deleted", Toast.LENGTH_SHORT).show()
+                        ToastUtil.show(context, "Script deleted", Toast.LENGTH_SHORT)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -2872,7 +3144,14 @@ fun ScriptsSettingsPage(onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AboutSettingsPage(onBack: () -> Unit) {
+fun AboutSettingsPage(
+    onBack: () -> Unit,
+    onNavigateToCredits: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val versionSummary = "Version ${BuildConfig.VERSION_NAME} (${if (BuildConfig.HAS_TOR) "Tor Edition" else "Standard Edition"})"
+
     BasePreferencePage(
         title = stringResource(id = R.string.about),
         onBack = onBack
@@ -2884,9 +3163,14 @@ fun AboutSettingsPage(onBack: () -> Unit) {
             item {
                 PreferenceItem(
                     title = if (BuildConfig.HAS_TOR) "Ren Browser +" else "Ren Browser",
-                    description = "Version ${BuildConfig.VERSION_NAME} (${if (BuildConfig.HAS_TOR) "Tor Edition" else "Standard Edition"})",
+                    description = versionSummary,
                     icon = Icons.Outlined.Info,
-                    onClick = {}
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        val info = "App version: ${BuildConfig.VERSION_NAME}\nPackage name: ${context.packageName}\nAndroid: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("App Info", info))
+                        ToastUtil.show(context, R.string.info_copied, Toast.LENGTH_SHORT)
+                    }
                 )
             }
             item {
@@ -2894,7 +3178,11 @@ fun AboutSettingsPage(onBack: () -> Unit) {
                     title = "Privacy Policy",
                     description = "Read our privacy guidelines",
                     icon = Icons.Outlined.Shield,
-                    onClick = {}
+                    onClick = {
+                        runCatching {
+                            uriHandler.openUri("https://github.com/hamzabellouch/ren-browser/blob/main/PRIVACY_POLICY.md")
+                        }
+                    }
                 )
             }
             item {
@@ -2902,7 +3190,7 @@ fun AboutSettingsPage(onBack: () -> Unit) {
                     title = "Open source licenses",
                     description = "Third-party libraries and licenses",
                     icon = Icons.Outlined.Code,
-                    onClick = {}
+                    onClick = onNavigateToCredits
                 )
             }
         }
@@ -2950,7 +3238,7 @@ fun SandboxSettingsPage(
                             } else {
                                 resources.getString(R.string.sandbox_disabled_msg)
                             }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
                         }
                     }
                 )
@@ -3035,7 +3323,7 @@ fun SandboxSettingsPage(
                     icon = Icons.Outlined.CleaningServices,
                     onClick = {
                         SandboxManager.purgeSandboxData(context) {
-                            Toast.makeText(context, resources.getString(R.string.sandbox_purged_toast), Toast.LENGTH_SHORT).show()
+                            ToastUtil.show(context, resources.getString(R.string.sandbox_purged_toast), Toast.LENGTH_SHORT)
                         }
                     }
                 )

@@ -130,13 +130,19 @@ object MediaVolumeManager {
                     };
 
                     if (!window.__renMediaObserver) {
-                        window.__renMediaObserver = new MutationObserver(function() {
-                            reportMediaState();
-                        });
+                        var mediaDebounceTimer = null;
+                        var scheduleMediaCheck = function() {
+                            if (mediaDebounceTimer) return;
+                            mediaDebounceTimer = setTimeout(function() {
+                                mediaDebounceTimer = null;
+                                reportMediaState();
+                            }, 250);
+                        };
+                        window.__renMediaObserver = new MutationObserver(scheduleMediaCheck);
                         if (document.documentElement) {
                             window.__renMediaObserver.observe(document.documentElement, { childList: true, subtree: true });
                         }
-                        setInterval(reportMediaState, 1200);
+                        setInterval(reportMediaState, 1500);
                     }
 
                     reportMediaState();

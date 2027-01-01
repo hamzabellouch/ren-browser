@@ -40,7 +40,6 @@ class LinkContextMenuBottomSheet(
     private val onPreviewPage: ((String) -> Unit)? = null,
     private val onCopyLinkAddress: ((String) -> Unit)? = null,
     private val onCopyLinkText: ((String) -> Unit)? = null,
-    private val onDownloadLink: ((String) -> Unit)? = null,
     private val onShareLink: ((String) -> Unit)? = null,
     private val onOpenInReadingMode: ((String) -> Unit)? = null,
     private val onOpenImageInNewTab: ((String) -> Unit)? = null,
@@ -201,6 +200,7 @@ class LinkContextMenuBottomSheet(
 
         val effectiveLinkUrl = targetUrl?.takeIf { it.isNotBlank() }
         val effectiveImageUrl = imageUrl?.takeIf { it.isNotBlank() }
+        val isPreviewDisabled = prefs.getBoolean("disable_link_preview", false)
 
         if (effectiveLinkUrl != null) {
             // Open in new tab
@@ -233,15 +233,17 @@ class LinkContextMenuBottomSheet(
                 dismissWithAnimation { onOpenInBackground?.invoke(effectiveLinkUrl) }
             })
 
-            // Preview page
-            actionsContainer.addView(createActionRow(
-                iconRes = R.drawable.ic_preview,
-                title = context.getString(R.string.preview_page),
-                iconColor = onSurfaceVariantColor,
-                textColor = onSurfaceColor
-            ) {
-                dismissWithAnimation { onPreviewPage?.invoke(effectiveLinkUrl) }
-            })
+            // Preview page (respects "Disable preview" setting)
+            if (!isPreviewDisabled) {
+                actionsContainer.addView(createActionRow(
+                    iconRes = R.drawable.ic_preview,
+                    title = context.getString(R.string.preview_page),
+                    iconColor = onSurfaceVariantColor,
+                    textColor = onSurfaceColor
+                ) {
+                    dismissWithAnimation { onPreviewPage?.invoke(effectiveLinkUrl) }
+                })
+            }
 
             // Copy link address
             actionsContainer.addView(createActionRow(
@@ -264,16 +266,6 @@ class LinkContextMenuBottomSheet(
                     dismissWithAnimation { onCopyLinkText?.invoke(linkText.trim()) }
                 })
             }
-
-            // Download link
-            actionsContainer.addView(createActionRow(
-                iconRes = R.drawable.ic_downloads,
-                title = context.getString(R.string.download_link),
-                iconColor = onSurfaceVariantColor,
-                textColor = onSurfaceColor
-            ) {
-                dismissWithAnimation { onDownloadLink?.invoke(effectiveLinkUrl) }
-            })
 
             // Share link
             actionsContainer.addView(createActionRow(
@@ -414,6 +406,7 @@ class LinkContextMenuBottomSheet(
             addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setDimAmount(0f)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         }
 
         cardView.post {

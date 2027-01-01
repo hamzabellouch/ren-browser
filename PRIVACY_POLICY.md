@@ -19,11 +19,12 @@ Ren Browser operates on a strict **"Zero-Tracking, Privacy-by-Default"** philoso
 ### 2. Information Processed On-Device:
 To deliver a secure and private web browsing experience, Ren Browser processes the following information `locally on your device`:
 
-- **Browsing History & Bookmarks:** Saved exclusively in isolated on-device application storage (SQLite / Room). Never synced with third-party cloud servers.
-- **Search Queries:** Sent directly and solely to your chosen search engine (e.g., DuckDuckGo, Brave, Startpage, Google) when you initiate a search.
+- **Browsing History & Bookmarks:** Saved exclusively in isolated on-device application storage (local JSON files and SharedPreferences). Never synced with third-party cloud servers, and Android cloud/device backups are disabled.
+- **Search Queries:** Sent directly and solely to your chosen search engine (e.g., DuckDuckGo, Brave, Startpage, Google) when you initiate a search or enable live search suggestions (disabled in Incognito and Sandbox modes).
+- **Optional External Network Services:** To provide optional browser conveniences, Ren Browser may contact third-party endpoints when used: favicon lookups (`www.google.com`, `icons.duckduckgo.com`, or the visited site directly in non-Incognito/non-Sandbox modes), live search suggestion APIs for your selected search engine, Google Translate when you manually choose to translate a page, filter subscription lists you enable or add, and GitHub (`api.github.com` / `raw.githubusercontent.com`) when checking for updates or downloading community language packs.
 - **Cookies & Web Storage:** Isolated and managed per domain or cleared upon session exit.
 - **Downloads & Files:** Saved strictly to your device's designated local storage only upon your explicit action.
-- **QR Code Scanning & Generation:** Images and camera inputs for QR code scanning/generation are decoded directly in volatile memory (RAM) and are never stored or transmitted.
+- **QR Code Generation:** QR code generation runs locally on-device in volatile memory (RAM) and is never stored or transmitted.
 - **Local Preferences:** Minimal app configuration (such as theme, search engine choice, AdBlock rules, and Tor toggles) is stored locally on the device using Android SharedPreferences.
 
 
@@ -38,9 +39,9 @@ Ren Browser requests specific Android permissions strictly to deliver its core b
 - **Purpose:** Displays ongoing download progress and active Incognito session indicators with quick-close actions on Android 13+.
 - **Scope:** Used strictly for system notification alerts and foreground service indicators.
 
-**C. Camera Permission** (`android.permission.CAMERA`)
-- **Purpose:** Allows real-time QR code scanning via Android CameraX and ZXing when you open the QR Scanner tool.
-- **Scope:** Used exclusively within the active scanner view. Camera frames are processed in memory and discarded immediately.
+**C. Camera & Microphone Permissions** (`android.permission.CAMERA` / `android.permission.RECORD_AUDIO`)
+- **Purpose:** Used only when a website explicitly requests camera/microphone access (after you confirm the in-app permission prompt and Android runtime prompt), or for camera-based features when available.
+- **Scope:** Disabled in Sandbox hardware-block mode and never accessed in the background.
 
 **D. Storage Access** (`READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` for legacy Android)
 - **Purpose:** Allows saving downloaded files (documents, media, images) to your device's storage.
@@ -51,7 +52,7 @@ Ren Browser requests specific Android permissions strictly to deliver its core b
 Ren Browser integrates multiple on-device protection layers designed to shield your online identity:
 
 - **Built-in AdBlock & Tracker Blocker:** Blocks invasive ads, trackers, analytics beacons, and malicious scripts natively before network requests are dispatched.
-- **Native Tor Network Routing:** Encrypts and bounces traffic across distributed onion nodes to conceal your true IP address and evade network surveillance and censorship.
+- **Native Tor Network Routing *(Plus edition only)*:** Encrypts and bounces traffic across distributed onion nodes in Ren Browser Plus to conceal your true IP address and evade network surveillance and censorship.
 - **Anti-Fingerprinting Defense:** Spoofs canvas, audio, and device parameters to prevent cross-site digital fingerprinting.
 - **Site Sandbox & Storage Isolation:** Isolates cookies and web storage per domain to prevent cross-site tracking.
 - **WebRTC Protection:** Prevents real IP address leaks through WebRTC peer connections.
@@ -108,11 +109,12 @@ Email: hamzabellouchcontact@gmail.com
 ### ٢. المعلومات التي تتم معالجتها على الجهاز:
 لتقديم تجربة تصفح آمنة وسريعة، يقوم Ren Browser بمعالجة المعلومات التالية "محليًا على جهازك":
 
-* **سجل التصفح والإشارات المرجعية:** تُخزن محلياً داخل المساحة التخزينية المعزولة للتطبيق على جهازك (SQLite / Room)، ولا تتم مزامنتها مع أي خوادم سحابية خارجية.
-* **استعلامات البحث:** تُرسل مباشرة وفقط إلى محرك البحث الذي تختاره (مثل DuckDuckGo أو Brave أو Startpage أو Google) عند قيامك بالبحث.
+* **سجل التصفح والإشارات المرجعية:** تُخزن محلياً داخل المساحة التخزينية المعزولة للتطبيق على جهازك (ملفات JSON محلية وSharedPreferences)، ولا تتم مزامنتها مع أي خوادم سحابية خارجية، مع تعطيل النسخ الاحتياطي السحابي للتطبيق.
+* **استعلامات البحث:** تُرسل مباشرة وفقط إلى محرك البحث الذي تختاره (مثل DuckDuckGo أو Brave أو Startpage أو Google) عند قيامك بالبحث أو تفعيل اقتراحات البحث المباشرة (معطّلة في الوضع المتخفي ووضع Sandbox).
+* **الخدمات الشبكية الاختيارية:** لتوفير الميزات الاختيارية، قد يتصل المتصفح عند الحاجة بجهات خارجية مثل: جلب أيقونات المواقع (`www.google.com` و`icons.duckduckgo.com` أو الموقع نفسه خارج الوضع المتخفي/Sandbox)، واقتراحات محرك البحث المختار، وترجمة Google عند طلب ترجمة صفحة يدوياً، وقوائم حجب الإعلانات التي تفعّلها، وGitHub (`api.github.com` / `raw.githubusercontent.com`) للتحقق من التحديثات أو تنزيل حزم اللغات.
 * **ملفات تعريف الارتباط والتخزين المؤقت:** تُعزل وتُدار لكل نطاق على حدة أو تُحذف فور إغلاق الجلسة.
 * **التنزيلات والملفات:** تُحفظ حصرياً في وحدة التخزين المحلية لجهازك بناءً على اختيارك وموافقتك الصريحة.
-* **مسح وتوليد رموز QR:** تتم معالجة مدخلات الكاميرا والصور لفك شفرة رموز QR وتوليدها داخل الذاكرة المؤقتة (RAM) مباشرة ولا يتم حفظها أو رفعها إطلاقاً.
+* **توليد رموز QR:** يتم توليد رموز QR محلياً على الجهاز داخل الذاكرة المؤقتة (RAM) ولا يتم حفظها أو رفعها إطلاقاً.
 * **التفضيلات والإعدادات المحلية:** يتم تخزين التفضيلات البسيطة (مثل المظهر، محرك البحث المفضل، خيارات مانع الإعلانات ووضع Tor) محلياً على الجهاز عبر Android SharedPreferences.
 
 
@@ -127,9 +129,9 @@ Email: hamzabellouchcontact@gmail.com
 * **الغرض:** يعرض شريط تقدم التنزيلات، وتنبيه الجلسة المتخفية النشطة مع زر الإغلاق السريع على نظام Android 13 فما فوق.
 * **النطاق:** يُستخدم بشكل صارم لتنبيهات النظام والخدمات في الواجهة.
 
-**ج. إذن الكاميرا (`android.permission.CAMERA`)**
-* **الغرض:** يسمح بفتح كاميرا الجهاز لقراءة ومسح رموز QR في الوقت الفعلي عبر مكتبة CameraX.
-* **النطاق:** يُستخدم حصرياً داخل شاشة الماسح الضوئي، ويتم التخلص من بيانات إطارات الكاميرا في الذاكرة فوراً دون حفظها.
+**ج. إذن الكاميرا والميكروفون (`android.permission.CAMERA` / `android.permission.RECORD_AUDIO`)**
+* **الغرض:** يُستخدم فقط عند طلب موقع ويب صراحةً الوصول إلى الكاميرا أو الميكروفون وبعد موافقتك في مربع حوار الأذونات وإذن نظام Android.
+* **النطاق:** يُمنع تلقائياً عند تفعيل حظر العتاد في وضع Sandbox ولا يُستخدم أبداً في الخلفية.
 
 **د. إذن التخزين والملفات (`READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` للإصدارات السابقة من Android)**
 * **الغرض:** يتيح حفظ الملفات والمستندات والوسائط التي يختار المستخدم تنزيلها إلى جهازه.
@@ -140,7 +142,7 @@ Email: hamzabellouchcontact@gmail.com
 يحتوي Ren Browser على طبقات دفاعية متعددة تعمل محلياً لحماية هويتك وأمانك:
 
 * **مانع الإعلانات والتتبع المدمج:** يفحص الطلبات الشبكية محلياً لمنع تحميل نطاقات الإعلانات وسكربتات التتبع السلوكي والتحليلات المزعجة.
-* **التوجيه عبر شبكة Tor:** تشفير وتوجيه حركة المرور عبر عقد Onion لإخفاء عنوان IP الحقيقي وتجاوز الحجب والرقابة.
+* **التوجيه عبر شبكة Tor *(نسخة Plus فقط)*:** تشفير وتوجيه حركة المرور عبر عقد Onion في Ren Browser Plus لإخفاء عنوان IP الحقيقي وتجاوز الحجب والرقابة.
 * **مكافحة البصمة الرقمية (Anti-Fingerprinting):** تمويه معايير ومخرجات المتصفح (مثل Canvas و AudioContext) لمنع تحديد هوية جهازك.
 * **عزل المواقع (Site Sandbox):** فصل ملفات الكوكيز والذاكرة المؤقتة لكل موقع على حدة لمنع التتبع المشترك عبر المواقع.
 * **حماية WebRTC:** حظر ومنع تسريب عنوان IP الحقيقي عبر بروتوكولات اتصالات WebRTC.

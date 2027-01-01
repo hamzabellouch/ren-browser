@@ -4,7 +4,10 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
+import java.util.Locale
 import java.util.UUID
+import java.util.regex.Pattern
 
 data class BookmarkFolder(
     val id: String = UUID.randomUUID().toString(),
@@ -40,6 +43,19 @@ object BookmarkManager {
     private var isLoaded = false
     private val lock = Any()
 
+    internal fun isSafeBookmarkUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.equals("about:blank", ignoreCase = true)) return false
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+            (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+        } catch (_: Exception) {
+            val lower = trimmed.lowercase(Locale.ROOT)
+            (lower.startsWith("http://") || lower.startsWith("https://")) && lower.length > 8
+        }
+    }
+
     /**
      * Initializes bookmarks and loads stored data into memory.
      */
@@ -56,10 +72,14 @@ object BookmarkManager {
                     return
                 } catch (e: Exception) {
                     e.printStackTrace()
+                    // Preserve corrupted bookmarks file for recovery instead of silently overwriting it
+                    try {
+                        val backup = File(context.filesDir, "$BOOKMARKS_FILE_NAME.corrupt")
+                        file.copyTo(backup, overwrite = true)
+                    } catch (_: Exception) {}
                 }
             }
 
-            // If empty or never initialized, populate default bookmarks
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val alreadyInit = prefs.getBoolean(KEY_INITIALIZED, false)
 
@@ -120,14 +140,16 @@ object BookmarkManager {
             } else null
             val timestamp = bObj.optLong("timestamp", System.currentTimeMillis())
 
-            if (url.isNotBlank() && url != "about:blank") {
-                bookmarkList.add(BookmarkItem(id, title, url, favicon, folderId, timestamp))
+            if (isSafeBookmarkUrl(url)) {
+                bookmarkList.add(BookmarkItem(id, title, url.trim(), favicon, folderId, timestamp))
             }
         }
     }
 
     private fun saveToFile(context: Context) {
         synchronized(lock) {
+            val tmpFile = File(context.filesDir, "$BOOKMARKS_FILE_NAME.tmp")
+            val targetFile = File(context.filesDir, BOOKMARKS_FILE_NAME)
             try {
                 val rootObj = JSONObject()
                 rootObj.put("version", 1)
@@ -158,9 +180,13 @@ object BookmarkManager {
                 }
                 rootObj.put("bookmarks", bookmarksArray)
 
-                val file = File(context.filesDir, BOOKMARKS_FILE_NAME)
-                file.writeText(rootObj.toString(2), Charsets.UTF_8)
+                tmpFile.writeText(rootObj.toString(2), Charsets.UTF_8)
+                if (!tmpFile.renameTo(targetFile)) {
+                    targetFile.writeText(rootObj.toString(2), Charsets.UTF_8)
+                    tmpFile.delete()
+                }
             } catch (e: Exception) {
+                try { tmpFile.delete() } catch (_: Exception) {}
                 e.printStackTrace()
             }
         }
@@ -189,7 +215,7 @@ object BookmarkManager {
         synchronized(lock) {
             return folderList
                 .filter { it.parentId == parentId }
-                .sortedBy { it.title.lowercase() }
+                .sortedBy { it.title.lowercase(Locale.ROOT) }
         }
     }
 
@@ -209,15 +235,37 @@ object BookmarkManager {
         return newFolder
     }
 
-    fun updateFolder(context: Context, folderId: String, newTitle: String, newParentId: String? = null): Boolean {
+    private fun isDescendantOf(candidateParentId: String?, folderId: String): Boolean {
+        var current = candidateParentId
+        val visited = mutableSetOf<String>()
+        while (current != null && visited.add(current)) {
+            if (current == folderId) return true
+            current = folderList.firstOrNull { it.id == current }?.parentId
+        }
+        return false
+    }
+
+    fun updateFolder(
+        context: Context,
+        folderId: String,
+        newTitle: String,
+        newParentId: String? = null,
+        updateParentId: Boolean = false
+    ): Boolean {
         ensureLoaded(context)
         synchronized(lock) {
             val index = folderList.indexOfFirst { it.id == folderId }
             if (index != -1) {
                 val current = folderList[index]
+                val resolvedParent = if (updateParentId) {
+                    if (isDescendantOf(newParentId, folderId)) current.parentId else newParentId
+                } else {
+                    val candidate = newParentId ?: current.parentId
+                    if (isDescendantOf(candidate, folderId)) current.parentId else candidate
+                }
                 folderList[index] = current.copy(
                     title = newTitle.trim().ifBlank { current.title },
-                    parentId = newParentId ?: current.parentId
+                    parentId = resolvedParent
                 )
                 saveToFile(context)
                 return true
@@ -232,10 +280,9 @@ object BookmarkManager {
             val folderToDelete = folderList.firstOrNull { it.id == folderId } ?: return false
 
             if (recursive) {
-                // Collect all subfolder IDs recursively
                 val allFolderIdsToDelete = mutableSetOf<String>()
                 fun collectIds(id: String) {
-                    allFolderIdsToDelete.add(id)
+                    if (!allFolderIdsToDelete.add(id)) return
                     val children = folderList.filter { it.parentId == id }
                     for (c in children) {
                         collectIds(c.id)
@@ -246,7 +293,6 @@ object BookmarkManager {
                 folderList.removeAll { allFolderIdsToDelete.contains(it.id) }
                 bookmarkList.removeAll { it.folderId != null && allFolderIdsToDelete.contains(it.folderId) }
             } else {
-                // Reparent subfolders and bookmarks to folderToDelete's parent
                 val parent = folderToDelete.parentId
                 for (i in folderList.indices) {
                     if (folderList[i].parentId == folderId) {
@@ -274,8 +320,7 @@ object BookmarkManager {
         synchronized(lock) {
             var currId: String? = folderId
             val visited = mutableSetOf<String>()
-            while (currId != null && !visited.contains(currId)) {
-                visited.add(currId)
+            while (currId != null && visited.add(currId)) {
                 val folder = folderList.firstOrNull { it.id == currId } ?: break
                 breadcrumbs.add(0, folder)
                 currId = folder.parentId
@@ -336,14 +381,15 @@ object BookmarkManager {
         url: String,
         folderId: String? = null,
         favicon: String? = null
-    ): BookmarkItem {
+    ): BookmarkItem? {
         ensureLoaded(context)
         val cleanUrl = url.trim()
+        if (!isSafeBookmarkUrl(cleanUrl)) return null
+
         val cleanTitle = if (title.isBlank() || title == "Blank page") {
             try {
-                val uri = android.net.Uri.parse(cleanUrl)
-                uri.host ?: cleanUrl
-            } catch (e: Exception) {
+                URI(cleanUrl).host ?: cleanUrl
+            } catch (_: Exception) {
                 cleanUrl
             }
         } else {
@@ -360,7 +406,6 @@ object BookmarkManager {
         )
 
         synchronized(lock) {
-            // Remove existing duplicate with exact same URL if present
             bookmarkList.removeAll { normalizeUrl(it.url) == normalizeUrl(cleanUrl) }
             bookmarkList.add(0, newItem)
             saveToFile(context)
@@ -374,17 +419,24 @@ object BookmarkManager {
         title: String,
         url: String,
         folderId: String? = null,
-        favicon: String? = null
+        favicon: String? = null,
+        updateFolderId: Boolean = false
     ): Boolean {
         ensureLoaded(context)
+        val trimmedUrl = url.trim()
         synchronized(lock) {
             val index = bookmarkList.indexOfFirst { it.id == id }
             if (index != -1) {
                 val current = bookmarkList[index]
+                val resolvedUrl = when {
+                    trimmedUrl.isBlank() -> current.url
+                    isSafeBookmarkUrl(trimmedUrl) -> trimmedUrl
+                    else -> return false
+                }
                 bookmarkList[index] = current.copy(
                     title = title.trim().ifBlank { current.title },
-                    url = url.trim().ifBlank { current.url },
-                    folderId = if (folderId != null) folderId else current.folderId,
+                    url = resolvedUrl,
+                    folderId = if (updateFolderId) folderId else (folderId ?: current.folderId),
                     favicon = favicon ?: current.favicon
                 )
                 saveToFile(context)
@@ -424,8 +476,7 @@ object BookmarkManager {
             deleteBookmark(context, existing.id)
             false
         } else {
-            addBookmark(context, title, url, folderId)
-            true
+            addBookmark(context, title, url, folderId) != null
         }
     }
 
@@ -444,12 +495,12 @@ object BookmarkManager {
 
     fun searchBookmarks(context: Context, query: String): List<BookmarkItem> {
         ensureLoaded(context)
-        val q = query.trim().lowercase()
+        val q = query.trim().lowercase(Locale.ROOT)
         if (q.isBlank()) return emptyList()
 
         synchronized(lock) {
             return bookmarkList.filter {
-                it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
+                it.title.lowercase(Locale.ROOT).contains(q) || it.url.lowercase(Locale.ROOT).contains(q)
             }.sortedByDescending { it.timestamp }
         }
     }
@@ -479,7 +530,7 @@ object BookmarkManager {
         sb.append("<DL><p>\n")
 
         synchronized(lock) {
-            exportFolderChildrenHtml(context, null, sb, "    ")
+            exportFolderChildrenHtml(null, sb, "    ")
         }
 
         sb.append("</DL><p>\n")
@@ -487,23 +538,20 @@ object BookmarkManager {
     }
 
     private fun exportFolderChildrenHtml(
-        context: Context,
         folderId: String?,
         sb: StringBuilder,
         indent: String
     ) {
-        // 1. Export subfolders
         val subfolders = folderList.filter { it.parentId == folderId }.sortedBy { it.title }
         for (folder in subfolders) {
             val addDate = folder.timestamp / 1000
             val escapedTitle = escapeHtml(folder.title)
             sb.append("$indent<DT><H3 ADD_DATE=\"$addDate\" LAST_MODIFIED=\"$addDate\">$escapedTitle</H3>\n")
             sb.append("$indent<DL><p>\n")
-            exportFolderChildrenHtml(context, folder.id, sb, "$indent    ")
+            exportFolderChildrenHtml(folder.id, sb, "$indent    ")
             sb.append("$indent</DL><p>\n")
         }
 
-        // 2. Export bookmarks in this folder
         val bookmarks = bookmarkList.filter { it.folderId == folderId }.sortedBy { it.title }
         for (item in bookmarks) {
             val addDate = item.timestamp / 1000
@@ -569,13 +617,12 @@ object BookmarkManager {
                 }
 
                 if (trimmed.startsWith("[")) {
-                    // Array of simple bookmarks: [{"title": "...", "url": "..."}]
                     val arr = JSONArray(trimmed)
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
                         val title = obj.optString("title", "Untitled")
                         val url = obj.optString("url", "")
-                        if (url.isNotBlank() && url != "about:blank") {
+                        if (isSafeBookmarkUrl(url)) {
                             addBookmarkInternal(title, url, null, null)
                             importedBookmarks++
                         }
@@ -584,25 +631,40 @@ object BookmarkManager {
                     val rootObj = JSONObject(trimmed)
                     val foldersArray = rootObj.optJSONArray("folders") ?: JSONArray()
                     val folderIdMap = mutableMapOf<String, String>() // oldId -> newId
+                    val pendingParents = mutableListOf<Pair<String, String>>() // newId -> oldParentId
 
+                    // Pass 1: create all folders so child folders appearing before parents preserve hierarchy
                     for (i in 0 until foldersArray.length()) {
                         val fObj = foldersArray.getJSONObject(i)
                         val oldId = fObj.optString("id", "")
                         val title = fObj.optString("title", "Folder")
-                        val oldParentId = if (fObj.has("parentId") && !fObj.isNull("parentId")) fObj.optString("parentId") else null
-                        val newParentId = if (oldParentId != null) folderIdMap[oldParentId] else null
+                        val oldParentId = if (fObj.has("parentId") && !fObj.isNull("parentId")) {
+                            fObj.optString("parentId").takeIf { it.isNotBlank() && it != "null" }
+                        } else null
 
                         val newFolder = BookmarkFolder(
                             id = UUID.randomUUID().toString(),
                             title = title,
-                            parentId = newParentId,
+                            parentId = null,
                             timestamp = fObj.optLong("timestamp", System.currentTimeMillis())
                         )
                         if (oldId.isNotBlank()) {
                             folderIdMap[oldId] = newFolder.id
                         }
+                        if (oldParentId != null) {
+                            pendingParents.add(newFolder.id to oldParentId)
+                        }
                         folderList.add(newFolder)
                         importedFolders++
+                    }
+
+                    // Pass 2: link parentId references
+                    for ((newId, oldParentId) in pendingParents) {
+                        val mappedParent = folderIdMap[oldParentId] ?: continue
+                        val idx = folderList.indexOfFirst { it.id == newId }
+                        if (idx >= 0 && !isDescendantOf(mappedParent, newId)) {
+                            folderList[idx] = folderList[idx].copy(parentId = mappedParent)
+                        }
                     }
 
                     val bookmarksArray = rootObj.optJSONArray("bookmarks") ?: JSONArray()
@@ -615,7 +677,7 @@ object BookmarkManager {
                         val newFolderId = if (oldFolderId != null) folderIdMap[oldFolderId] else null
                         val timestamp = bObj.optLong("timestamp", System.currentTimeMillis())
 
-                        if (url.isNotBlank() && url != "about:blank") {
+                        if (isSafeBookmarkUrl(url)) {
                             addBookmarkInternal(title, url, newFolderId, favicon, timestamp)
                             importedBookmarks++
                         }
@@ -631,6 +693,92 @@ object BookmarkManager {
         }
     }
 
+    internal fun parseNetscapeHtml(
+        htmlContent: String,
+        targetFolderId: String? = null
+    ): Pair<List<BookmarkFolder>, List<BookmarkItem>> {
+        val parsedFolders = mutableListOf<BookmarkFolder>()
+        val parsedBookmarks = mutableListOf<BookmarkItem>()
+
+        val folderStack = ArrayDeque<String?>()
+        folderStack.addLast(targetFolderId)
+        var pendingFolderId: String? = null
+
+        val tagPattern = Pattern.compile(
+            "(?i)(<h3\\b([^>]*)>(.*?)</h3>)|(<a\\b([^>]*?)>(.*?)</a>)|(<dl\\b[^>]*>)|(</dl>)",
+            Pattern.DOTALL
+        )
+
+        val matcher = tagPattern.matcher(htmlContent)
+        while (matcher.find()) {
+            when {
+                matcher.group(1) != null -> {
+                    val attrs = matcher.group(2) ?: ""
+                    val rawTitle = matcher.group(3) ?: "Folder"
+                    val folderTitle = unescapeHtml(rawTitle.trim().replace(Regex("<[^>]*>"), ""))
+                    val addDateSec = extractAttributeValue(attrs, "ADD_DATE")?.toLongOrNull()
+                    val timestamp = if (addDateSec != null) {
+                        if (addDateSec < 100_000_000_000L) addDateSec * 1000 else addDateSec
+                    } else System.currentTimeMillis()
+
+                    val parent = if (folderStack.isNotEmpty()) folderStack.last() else targetFolderId
+                    val newFolder = BookmarkFolder(
+                        id = UUID.randomUUID().toString(),
+                        title = folderTitle.ifBlank { "Folder" },
+                        parentId = parent,
+                        timestamp = timestamp
+                    )
+                    parsedFolders.add(newFolder)
+                    pendingFolderId = newFolder.id
+                }
+                matcher.group(4) != null -> {
+                    val attrs = matcher.group(5) ?: ""
+                    val rawTitle = matcher.group(6) ?: ""
+                    val bookmarkTitle = unescapeHtml(rawTitle.trim().replace(Regex("<[^>]*>"), ""))
+
+                    val rawUrl = extractAttributeValue(attrs, "HREF")
+                    val icon = extractAttributeValue(attrs, "ICON")
+                    val addDateSec = extractAttributeValue(attrs, "ADD_DATE")?.toLongOrNull()
+                    val timestamp = if (addDateSec != null) {
+                        if (addDateSec < 100_000_000_000L) addDateSec * 1000 else addDateSec
+                    } else System.currentTimeMillis()
+
+                    if (!rawUrl.isNullOrBlank()) {
+                        val cleanUrl = unescapeHtml(rawUrl).trim()
+                        if (isSafeBookmarkUrl(cleanUrl)) {
+                            val currentFolder = if (folderStack.isNotEmpty()) folderStack.last() else targetFolderId
+                            parsedBookmarks.add(
+                                BookmarkItem(
+                                    id = UUID.randomUUID().toString(),
+                                    title = bookmarkTitle.ifBlank { cleanUrl },
+                                    url = cleanUrl,
+                                    favicon = icon,
+                                    folderId = currentFolder,
+                                    timestamp = timestamp
+                                )
+                            )
+                        }
+                    }
+                }
+                matcher.group(7) != null -> {
+                    if (pendingFolderId != null) {
+                        folderStack.addLast(pendingFolderId)
+                        pendingFolderId = null
+                    } else {
+                        folderStack.addLast(folderStack.lastOrNull() ?: targetFolderId)
+                    }
+                }
+                matcher.group(8) != null -> {
+                    pendingFolderId = null
+                    if (folderStack.size > 1) {
+                        folderStack.removeLast()
+                    }
+                }
+            }
+        }
+        return parsedFolders to parsedBookmarks
+    }
+
     fun importFromNetscapeHtml(
         context: Context,
         htmlContent: String,
@@ -644,92 +792,27 @@ object BookmarkManager {
                 return BookmarkImportResult(0, 0, false, "HTML content is empty")
             }
 
-            var importedBookmarks = 0
-            var importedFolders = 0
+            val (parsedFolders, parsedBookmarks) = parseNetscapeHtml(content, targetFolderId)
 
             synchronized(lock) {
                 if (clearExisting) {
                     folderList.clear()
                     bookmarkList.clear()
                 }
-
-                // Stack tracking parent folder IDs: null is root or targetFolderId
-                val folderStack = ArrayDeque<String?>()
-                folderStack.addLast(targetFolderId)
-
-                // Match both full elements and opening tags in stream order
-                // Regex matches:
-                // 1. <H3[^>]*>(.*?)</H3> or <h3 ...
-                // 2. <A\s+([^>]*?)>(.*?)</A> or <a ...
-                // 3. </DL> or </dl>
-                val tagPattern = java.util.regex.Pattern.compile(
-                    "(?i)(<h3\\b([^>]*)>(.*?)(?:</h3>|$))|(<a\\b([^>]*?)>(.*?)(?:</a>|$))|(</dl>)",
-                    java.util.regex.Pattern.DOTALL
-                )
-
-                val matcher = tagPattern.matcher(content)
-                while (matcher.find()) {
-                    val fullMatch = matcher.group(0) ?: ""
-
-                    if (matcher.group(1) != null) {
-                        // Folder <H3 ...>Title</H3>
-                        val attrs = matcher.group(2) ?: ""
-                        val rawTitle = matcher.group(3) ?: "Folder"
-                        val folderTitle = unescapeHtml(rawTitle.trim().replace(Regex("<[^>]*>"), ""))
-                        val addDateSec = extractAttributeValue(attrs, "ADD_DATE")?.toLongOrNull()
-                        val timestamp = if (addDateSec != null) {
-                            if (addDateSec < 100000000000L) addDateSec * 1000 else addDateSec
-                        } else System.currentTimeMillis()
-
-                        val parent = if (folderStack.isNotEmpty()) folderStack.last() else targetFolderId
-                        val newFolder = BookmarkFolder(
-                            id = UUID.randomUUID().toString(),
-                            title = folderTitle.ifBlank { "Folder" },
-                            parentId = parent,
-                            timestamp = timestamp
-                        )
-                        folderList.add(newFolder)
-                        importedFolders++
-
-                        // Push new folder onto stack for upcoming items until </DL>
-                        folderStack.addLast(newFolder.id)
-                    } else if (matcher.group(4) != null) {
-                        // Bookmark <A ...>Title</A>
-                        val attrs = matcher.group(5) ?: ""
-                        val rawTitle = matcher.group(6) ?: ""
-                        val bookmarkTitle = unescapeHtml(rawTitle.trim().replace(Regex("<[^>]*>"), ""))
-
-                        val url = extractAttributeValue(attrs, "HREF")
-                        val icon = extractAttributeValue(attrs, "ICON")
-                        val addDateSec = extractAttributeValue(attrs, "ADD_DATE")?.toLongOrNull()
-                        val timestamp = if (addDateSec != null) {
-                            if (addDateSec < 100000000000L) addDateSec * 1000 else addDateSec
-                        } else System.currentTimeMillis()
-
-                        if (!url.isNullOrBlank() && url != "about:blank") {
-                            val cleanUrl = unescapeHtml(url)
-                            val currentFolder = if (folderStack.isNotEmpty()) folderStack.last() else targetFolderId
-                            addBookmarkInternal(
-                                title = bookmarkTitle.ifBlank { cleanUrl },
-                                url = cleanUrl,
-                                folderId = currentFolder,
-                                favicon = icon,
-                                timestamp = timestamp
-                            )
-                            importedBookmarks++
-                        }
-                    } else if (matcher.group(7) != null) {
-                        // </DL> closing tag -> Pop folder stack (if deeper than base level)
-                        if (folderStack.size > 1) {
-                            folderStack.removeLast()
-                        }
-                    }
+                folderList.addAll(parsedFolders)
+                for (item in parsedBookmarks) {
+                    addBookmarkInternal(
+                        title = item.title,
+                        url = item.url,
+                        folderId = item.folderId,
+                        favicon = item.favicon,
+                        timestamp = item.timestamp
+                    )
                 }
-
                 saveToFile(context)
             }
 
-            BookmarkImportResult(importedBookmarks, importedFolders, true)
+            BookmarkImportResult(parsedBookmarks.size, parsedFolders.size, true)
         } catch (e: Exception) {
             BookmarkImportResult(0, 0, false, "Import failed: ${e.localizedMessage}")
         }
@@ -744,7 +827,6 @@ object BookmarkManager {
     ) {
         val cleanUrl = url.trim()
         val cleanTitle = title.trim().ifBlank { cleanUrl }
-        // If already exists, remove older duplicate
         bookmarkList.removeAll { normalizeUrl(it.url) == normalizeUrl(cleanUrl) }
         bookmarkList.add(
             BookmarkItem(
@@ -758,9 +840,9 @@ object BookmarkManager {
         )
     }
 
-    private fun extractAttributeValue(attrString: String, attrName: String): String? {
-        val pattern = java.util.regex.Pattern.compile(
-            "(?i)\\b$attrName\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+    internal fun extractAttributeValue(attrString: String, attrName: String): String? {
+        val pattern = Pattern.compile(
+            "(?i)\\b${Pattern.quote(attrName)}\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
         )
         val m = pattern.matcher(attrString)
         if (m.find()) {
@@ -769,7 +851,7 @@ object BookmarkManager {
         return null
     }
 
-    private fun escapeHtml(text: String): String {
+    internal fun escapeHtml(text: String): String {
         return text
             .replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -778,19 +860,31 @@ object BookmarkManager {
             .replace("'", "&#39;")
     }
 
-    private fun unescapeHtml(text: String): String {
-        return text
+    internal fun unescapeHtml(text: String): String {
+        if (!text.contains('&')) return text
+        val numericDecoded = Regex("&#(x[0-9a-fA-F]+|\\d+);").replace(text) { match ->
+            val raw = match.groupValues[1]
+            val codePoint = if (raw.startsWith("x", ignoreCase = true)) {
+                raw.substring(1).toIntOrNull(16)
+            } else {
+                raw.toIntOrNull(10)
+            }
+            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+                String(Character.toChars(codePoint))
+            } else {
+                match.value
+            }
+        }
+        return numericDecoded
             .replace("&quot;", "\"")
-            .replace("&#39;", "'")
             .replace("&apos;", "'")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&amp;", "&")
-            .replace("&#x2F;", "/")
     }
 
     private fun normalizeUrl(url: String): String {
-        var clean = url.trim().lowercase()
+        var clean = url.trim().lowercase(Locale.ROOT)
         if (clean.endsWith("/")) {
             clean = clean.dropLast(1)
         }

@@ -16,33 +16,70 @@ import android.util.LruCache
 import android.widget.ImageView
 import androidx.core.content.ContextCompat
 import com.tkno.ren.R
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.Executors
 
 object FaviconManager {
 
+    private const val MAX_FAVICON_BYTES = 2 * 1024 * 1024 // 2 MB
+    private const val MAX_FAVICON_DIMENSION = 256
+    private const val MAX_REDIRECTS = 3
+
     private val executor = Executors.newFixedThreadPool(4)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val memoryCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(100) {
+    private val memoryCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(4 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int {
-            return value.byteCount / 1024
+            return (value.byteCount / 1024).coerceAtLeast(1)
         }
     }
 
+    fun trimMemory() {
+        memoryCache.evictAll()
+    }
+
+    private fun isFetchableUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty() || lower == "about:blank" || lower == "blank page") return false
+        return !lower.startsWith("about:") &&
+            !lower.startsWith("javascript:") &&
+            !lower.startsWith("file:") &&
+            !lower.startsWith("content:") &&
+            !lower.startsWith("data:") &&
+            !lower.startsWith("blob:") &&
+            !lower.startsWith("chrome:")
+    }
+
+    private fun domainToFileName(domain: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(domain.toByteArray(Charsets.UTF_8))
+        val hex = buildString(digest.size * 2) {
+            for (b in digest) {
+                append(String.format(Locale.ROOT, "%02x", b))
+            }
+        }
+        return "$hex.png"
+    }
+
     fun extractDomain(url: String): String {
-        if (url.isBlank()) return ""
+        if (!isFetchableUrl(url)) return ""
         return try {
-            val uri = URI(if (!url.startsWith("http://") && !url.startsWith("https://")) "https://$url" else url)
+            val uri = URI(if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) "https://$url" else url)
             val host = uri.host ?: ""
-            host.removePrefix("www.").removePrefix("m.").lowercase()
-        } catch (e: Exception) {
-            val clean = url.replace("https://", "").replace("http://", "").split("/").firstOrNull() ?: url
-            clean.removePrefix("www.").removePrefix("m.").lowercase()
+            host.removePrefix("www.").removePrefix("m.").lowercase(Locale.ROOT)
+        } catch (_: Exception) {
+            val clean = url.replace("https://", "", true)
+                .replace("http://", "", true)
+                .split("/")
+                .firstOrNull() ?: url
+            clean.removePrefix("www.").removePrefix("m.").lowercase(Locale.ROOT)
         }
     }
 
@@ -77,7 +114,7 @@ object FaviconManager {
         executor.execute {
             try {
                 val cacheDir = File(context.cacheDir, "favicons").apply { if (!exists()) mkdirs() }
-                val file = File(cacheDir, "${domain.hashCode()}.png")
+                val file = File(cacheDir, domainToFileName(domain))
                 FileOutputStream(file).use { out ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
@@ -96,7 +133,7 @@ object FaviconManager {
 
         try {
             val cacheDir = File(context.cacheDir, "favicons")
-            val file = File(cacheDir, "${domain.hashCode()}.png")
+            val file = File(cacheDir, domainToFileName(domain))
             if (file.exists()) {
                 val bmp = BitmapFactory.decodeFile(file.absolutePath)
                 if (bmp != null) {
@@ -111,7 +148,12 @@ object FaviconManager {
         return null
     }
 
-    fun loadFaviconAsync(context: Context, url: String, onLoaded: (Bitmap) -> Unit) {
+    fun loadFaviconAsync(
+        context: Context,
+        url: String,
+        allowNetworkFetch: Boolean = true,
+        onLoaded: (Bitmap) -> Unit
+    ) {
         val domain = extractDomain(url)
         if (domain.isBlank() || domain == "about:blank") return
 
@@ -124,7 +166,7 @@ object FaviconManager {
         executor.execute {
             try {
                 val cacheDir = File(context.cacheDir, "favicons")
-                val file = File(cacheDir, "${domain.hashCode()}.png")
+                val file = File(cacheDir, domainToFileName(domain))
                 if (file.exists()) {
                     val bmp = BitmapFactory.decodeFile(file.absolutePath)
                     if (bmp != null) {
@@ -134,6 +176,8 @@ object FaviconManager {
                     }
                 }
             } catch (_: Exception) {}
+
+            if (!allowNetworkFetch) return@execute
 
             val downloadedBmp = fetchFaviconFromNetwork(domain)
             if (downloadedBmp != null) {
@@ -147,7 +191,8 @@ object FaviconManager {
         context: Context,
         imageView: ImageView,
         url: String,
-        fallbackRes: Int = R.drawable.ic_globe
+        fallbackRes: Int = R.drawable.ic_globe,
+        allowNetworkFetch: Boolean = true
     ) {
         val domain = extractDomain(url)
         imageView.tag = url
@@ -172,10 +217,10 @@ object FaviconManager {
         imageView.setImageResource(fallbackRes)
         imageView.setColorFilter(ContextCompat.getColor(context, R.color.icon_inactive))
 
-        if (domain.isBlank() || domain == "about:blank") return
+        if (domain.isBlank() || domain == "about:blank" || !allowNetworkFetch) return
 
         // 4. Background fetch from Google Favicon Service / DuckDuckGo
-        loadFaviconAsync(context, url) { downloadedBmp ->
+        loadFaviconAsync(context, url, allowNetworkFetch = true) { downloadedBmp ->
             if (imageView.tag == url) {
                 imageView.clearColorFilter()
                 imageView.setImageBitmap(downloadedBmp)
@@ -184,40 +229,65 @@ object FaviconManager {
     }
 
     /**
-     * Fetches the highest-resolution favicon available for [url] and renders it
-     * into a crisp 216x216 adaptive icon bitmap suitable for [android.graphics.drawable.Icon.createWithAdaptiveBitmap].
+     * Fetches the highest-resolution icon available for [url] (preferring declared page icons
+     * and web app manifest icons) and renders it into a crisp 432x432 adaptive icon bitmap
+     * suitable for [android.graphics.drawable.Icon.createWithAdaptiveBitmap].
      */
     fun fetchHighResShortcutIconAsync(
         context: Context,
         url: String,
         fallbackFavicon: Bitmap?,
         title: String,
+        candidateIconUrls: List<String> = emptyList(),
+        manifestUrl: String? = null,
         onReady: (Bitmap) -> Unit
     ) {
         val appContext = context.applicationContext
         val domain = extractDomain(url)
 
         executor.execute {
-            var bestBmp: Bitmap? = getFavicon(appContext, url)?.takeIf { it.width >= 64 && it.height >= 64 }
+            var bestBmp: Bitmap? = getFavicon(appContext, url)?.takeIf { it.width >= 192 && it.height >= 192 }
 
-            if (bestBmp == null && domain.isNotBlank() && domain != "about:blank") {
-                val endpoints = listOf(
-                    "https://www.google.com/s2/favicons?domain=$domain&sz=256",
-                    "https://www.google.com/s2/favicons?domain=$domain&sz=128",
-                    "https://$domain/apple-touch-icon.png",
-                    "https://icons.duckduckgo.com/ip3/$domain.ico"
-                )
-                for (endpoint in endpoints) {
-                    val fetched = decodeBitmapFromUrl(endpoint)
-                    if (fetched != null && fetched.width > 1 && fetched.height > 1) {
-                        if (bestBmp == null || fetched.width > bestBmp.width) {
-                            bestBmp = fetched
-                        }
-                        if (bestBmp.width >= 128) break
+            if (bestBmp == null) {
+                val endpoints = LinkedHashSet<String>()
+                // 1. Page-declared high-res icons (apple-touch-icon, large PNG icons)
+                for (cand in candidateIconUrls) {
+                    if (cand.startsWith("https://", ignoreCase = true) || cand.startsWith("http://", ignoreCase = true)) {
+                        endpoints.add(cand)
                     }
                 }
-                if (bestBmp != null) {
+                // 2. Web App Manifest icons (sorted largest first)
+                if (!manifestUrl.isNullOrBlank() && manifestUrl.startsWith("https://", ignoreCase = true)) {
+                    for (mIcon in fetchManifestIconUrls(manifestUrl)) {
+                        endpoints.add(mIcon)
+                    }
+                }
+                // 3. Standard high-res fallbacks
+                if (domain.isNotBlank() && domain != "about:blank") {
+                    endpoints.add("https://$domain/apple-touch-icon.png")
+                    endpoints.add("https://$domain/apple-touch-icon-180x180.png")
+                    endpoints.add("https://$domain/apple-touch-icon-precomposed.png")
+                    endpoints.add("https://www.google.com/s2/favicons?domain=$domain&sz=256")
+                    endpoints.add("https://www.google.com/s2/favicons?domain=$domain&sz=128")
+                    endpoints.add("https://icons.duckduckgo.com/ip3/$domain.ico")
+                }
+
+                for (endpoint in endpoints) {
+                    val fetched = decodeBitmapFromUrl(endpoint, maxDim = 512)
+                    if (fetched != null && fetched.width > 1 && fetched.height > 1) {
+                        val fetchedArea = fetched.width.toLong() * fetched.height.toLong()
+                        val bestArea = (bestBmp?.width?.toLong() ?: 0L) * (bestBmp?.height?.toLong() ?: 0L)
+                        if (fetchedArea > bestArea) {
+                            bestBmp = fetched
+                        }
+                        if (bestBmp != null && bestBmp.width >= 256 && bestBmp.height >= 256) break
+                    }
+                }
+                if (bestBmp != null && bestBmp.width <= 192 && bestBmp.height <= 192) {
                     saveFavicon(appContext, url, bestBmp)
+                } else if (bestBmp != null) {
+                    val cacheThumb = Bitmap.createScaledBitmap(bestBmp, 128, 128, true)
+                    saveFavicon(appContext, url, cacheThumb)
                 }
             }
 
@@ -231,33 +301,143 @@ object FaviconManager {
         }
     }
 
-    private fun decodeBitmapFromUrl(endpoint: String): Bitmap? {
-        var connection: HttpURLConnection? = null
-        var inputStream: InputStream? = null
+    private fun fetchManifestIconUrls(manifestUrl: String): List<String> {
+        var conn: HttpURLConnection? = null
+        var input: InputStream? = null
         return try {
-            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3500
-                readTimeout = 3500
-                instanceFollowRedirects = true
+            val parsed = URL(manifestUrl)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) return emptyList()
+            conn = (parsed.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile)")
             }
-            connection.connect()
-            if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                inputStream = connection.inputStream
-                BitmapFactory.decodeStream(inputStream)
-            } else {
-                null
+            conn.connect()
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return emptyList()
+            val len = conn.contentLengthLong
+            if (len > 128 * 1024) return emptyList()
+            input = conn.inputStream
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val r = input.read(buf)
+                if (r == -1) break
+                total += r
+                if (total > 128 * 1024) return emptyList()
+                out.write(buf, 0, r)
             }
+            val json = org.json.JSONObject(out.toString("UTF-8"))
+            val icons = json.optJSONArray("icons") ?: return emptyList()
+            val ranked = mutableListOf<Pair<Int, String>>()
+            for (i in 0 until icons.length()) {
+                val obj = icons.optJSONObject(i) ?: continue
+                val src = obj.optString("src").takeIf { it.isNotBlank() } ?: continue
+                val resolved = runCatching { URL(parsed, src).toString() }.getOrNull() ?: continue
+                if (!resolved.startsWith("https://", ignoreCase = true)) continue
+                val sizes = obj.optString("sizes")
+                val maxEdge = sizes.split(' ')
+                    .mapNotNull { it.substringBefore('x', "").substringBefore('X', "").toIntOrNull() }
+                    .maxOrNull() ?: 0
+                ranked.add(maxEdge to resolved)
+            }
+            ranked.sortedByDescending { it.first }.map { it.second }.take(4)
         } catch (_: Exception) {
-            null
+            emptyList()
         } finally {
-            try { inputStream?.close() } catch (_: Exception) {}
-            try { connection?.disconnect() } catch (_: Exception) {}
+            try { input?.close() } catch (_: Exception) {}
+            try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
 
+    private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int = MAX_FAVICON_DIMENSION): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > maxDim * 2 || bounds.outHeight / sampleSize > maxDim * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+    }
+
+    private fun decodeBitmapFromUrl(endpoint: String, maxDim: Int = MAX_FAVICON_DIMENSION): Bitmap? {
+        var currentUrl = endpoint
+        var redirects = 0
+        while (redirects <= MAX_REDIRECTS) {
+            val parsed = try {
+                URL(currentUrl)
+            } catch (_: Exception) {
+                return null
+            }
+            if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                return null
+            }
+
+            var connection: HttpURLConnection? = null
+            var inputStream: InputStream? = null
+            try {
+                connection = (parsed.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 3500
+                    readTimeout = 3500
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile)")
+                }
+                connection.connect()
+                val code = connection.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == 307 || code == 308
+                ) {
+                    val loc = connection.getHeaderField("Location") ?: return null
+                    val nextUrl = try {
+                        URL(parsed, loc).toString()
+                    } catch (_: Exception) {
+                        return null
+                    }
+                    if (!nextUrl.startsWith("https://", ignoreCase = true)) return null
+                    currentUrl = nextUrl
+                    redirects++
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) return null
+
+                val declaredLength = connection.contentLengthLong
+                if (declaredLength > MAX_FAVICON_BYTES) return null
+
+                inputStream = connection.inputStream
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = inputStream.read(buf)
+                    if (read == -1) break
+                    total += read
+                    if (total > MAX_FAVICON_BYTES) return null
+                    out.write(buf, 0, read)
+                }
+                return decodeSampledBitmap(out.toByteArray(), maxDim = maxDim)
+            } catch (_: Exception) {
+                return null
+            } finally {
+                try { inputStream?.close() } catch (_: Exception) {}
+                try { connection?.disconnect() } catch (_: Exception) {}
+            }
+        }
+        return null
+    }
+
     private fun createAdaptiveShortcutBitmap(source: Bitmap?, label: String): Bitmap {
-        val size = 216
+        // xxxhdpi Adaptive Icon standard (108dp * 4 = 432px) for ultra-crisp launcher shortcuts
+        val size = 432
         val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
 
@@ -265,12 +445,15 @@ object FaviconManager {
             val bgColor = determineAdaptiveBackgroundColor(source)
             canvas.drawColor(bgColor)
 
-            // Adaptive icon safe zone is 66% (72dp of 108dp) -> ~140px inside 216px
-            val iconTargetSize = 136
-            val left = (size - iconTargetSize) / 2f
-            val top = (size - iconTargetSize) / 2f
-            val destRect = RectF(left, top, left + iconTargetSize, top + iconTargetSize)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            // Safe zone is 66% (72dp of 108dp -> ~284px inside 432px); preserve aspect ratio cleanly
+            val maxTarget = 284f
+            val scale = minOf(maxTarget / source.width.toFloat(), maxTarget / source.height.toFloat())
+            val drawW = (source.width * scale).coerceAtLeast(1f)
+            val drawH = (source.height * scale).coerceAtLeast(1f)
+            val left = (size - drawW) / 2f
+            val top = (size - drawH) / 2f
+            val destRect = RectF(left, top, left + drawW, top + drawH)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
             canvas.drawBitmap(source, null, destRect, paint)
             return output
         }
@@ -288,9 +471,9 @@ object FaviconManager {
         canvas.drawColor(bgColor)
 
         val letter = label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "W"
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = Color.WHITE
-            textSize = 84f
+            textSize = 168f
             textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
@@ -310,11 +493,9 @@ object FaviconManager {
         )
         val opaqueCorners = corners.filter { Color.alpha(it) >= 230 }
         if (opaqueCorners.size == 4) {
-            // Full-bleed icon: match its corner color so there is no harsh border
             return opaqueCorners.first()
         }
 
-        // Transparent icon: check if the foreground artwork is mostly white/very light
         var lumSum = 0.0
         var count = 0
         val stepX = (w / 10).coerceAtLeast(1)
@@ -341,30 +522,9 @@ object FaviconManager {
         )
 
         for (endpoint in endpoints) {
-            var connection: HttpURLConnection? = null
-            var inputStream: InputStream? = null
-            try {
-                val urlObj = URL(endpoint)
-                connection = (urlObj.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 3500
-                    readTimeout = 3500
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile)")
-                }
-                connection.connect()
-
-                if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                    inputStream = connection.inputStream
-                    val bmp = BitmapFactory.decodeStream(inputStream)
-                    if (bmp != null && bmp.width > 1 && bmp.height > 1) {
-                        return bmp
-                    }
-                }
-            } catch (_: Exception) {
-                // Try next endpoint
-            } finally {
-                try { inputStream?.close() } catch (_: Exception) {}
-                try { connection?.disconnect() } catch (_: Exception) {}
+            val bmp = decodeBitmapFromUrl(endpoint)
+            if (bmp != null && bmp.width > 1 && bmp.height > 1) {
+                return bmp
             }
         }
         return null

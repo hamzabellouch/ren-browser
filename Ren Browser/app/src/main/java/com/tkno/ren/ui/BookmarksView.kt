@@ -203,8 +203,22 @@ fun BookmarksScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             try {
+                val maxChars = 10 * 1024 * 1024 // 10 MB safety cap
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val content = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+                    val content = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(8192)
+                        while (true) {
+                            val read = reader.read(buf)
+                            if (read == -1) break
+                            if (sb.length + read > maxChars) {
+                                Toast.makeText(context, "Import file exceeds 10 MB limit", Toast.LENGTH_LONG).show()
+                                return@rememberLauncherForActivityResult
+                            }
+                            sb.append(buf, 0, read)
+                        }
+                        sb.toString()
+                    }
                     val result = if (content.trim().startsWith("{") || content.trim().startsWith("[")) {
                         BookmarkManager.importFromJson(context, content)
                     } else {
@@ -557,6 +571,7 @@ fun BookmarksScreen(
                                 BookmarkRowItem(
                                     bookmark = bookmark,
                                     folderPath = BookmarkManager.getFolderPath(context, bookmark.folderId),
+                                    isIncognito = isIncognito,
                                     onOpen = {
                                         onOpenBookmark(bookmark.url)
                                         onClose()
@@ -604,6 +619,7 @@ fun BookmarksScreen(
                                     BookmarkRowItem(
                                         bookmark = bookmark,
                                         folderPath = null,
+                                        isIncognito = isIncognito,
                                         onOpen = {
                                             onOpenBookmark(bookmark.url)
                                             onClose()
@@ -667,7 +683,7 @@ fun BookmarksScreen(
                         .padding(bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FaviconBox(url = item.url, size = 40.dp)
+                    FaviconBox(url = item.url, size = 40.dp, isIncognito = isIncognito)
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -856,10 +872,14 @@ fun BookmarksScreen(
             initialFolderId = currentFolderId,
             onDismiss = { showAddBookmarkDialog = false },
             onSave = { title, url, targetFolderId ->
-                BookmarkManager.addBookmark(context, title, url, targetFolderId)
-                showAddBookmarkDialog = false
-                refresh()
-                Toast.makeText(context, "Favorite saved", Toast.LENGTH_SHORT).show()
+                val added = BookmarkManager.addBookmark(context, title, url, targetFolderId)
+                if (added != null) {
+                    showAddBookmarkDialog = false
+                    refresh()
+                    Toast.makeText(context, "Favorite saved", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Invalid URL (use http:// or https://)", Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
@@ -874,10 +894,21 @@ fun BookmarksScreen(
             initialFolderId = item.folderId,
             onDismiss = { bookmarkToEdit = null },
             onSave = { title, url, targetFolderId ->
-                BookmarkManager.updateBookmark(context, item.id, title, url, targetFolderId)
-                bookmarkToEdit = null
-                refresh()
-                Toast.makeText(context, "Favorite updated", Toast.LENGTH_SHORT).show()
+                val updated = BookmarkManager.updateBookmark(
+                    context = context,
+                    id = item.id,
+                    title = title,
+                    url = url,
+                    folderId = targetFolderId,
+                    updateFolderId = true
+                )
+                if (updated) {
+                    bookmarkToEdit = null
+                    refresh()
+                    Toast.makeText(context, "Favorite updated", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Invalid URL (use http:// or https://)", Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
@@ -1232,6 +1263,7 @@ private fun FolderRowItem(
 private fun BookmarkRowItem(
     bookmark: BookmarkItem,
     folderPath: String?,
+    isIncognito: Boolean = false,
     onOpen: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1247,7 +1279,7 @@ private fun BookmarkRowItem(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FaviconBox(url = bookmark.url, size = 40.dp)
+        FaviconBox(url = bookmark.url, size = 40.dp, isIncognito = isIncognito)
 
         Spacer(modifier = Modifier.width(14.dp))
 
@@ -1300,13 +1332,15 @@ private fun BookmarkRowItem(
 }
 
 @Composable
-private fun FaviconBox(url: String, size: androidx.compose.ui.unit.Dp) {
+private fun FaviconBox(url: String, size: androidx.compose.ui.unit.Dp, isIncognito: Boolean = false) {
     val context = LocalContext.current
-    var faviconBitmap by remember(url) { mutableStateOf<Bitmap?>(FaviconManager.getFavicon(context, url)) }
+    var faviconBitmap by remember(url, isIncognito) {
+        mutableStateOf<Bitmap?>(if (!isIncognito) FaviconManager.getFavicon(context, url) else null)
+    }
     val knownIconRes = remember(url) { FaviconManager.getKnownIconRes(url) }
 
-    LaunchedEffect(url) {
-        if (knownIconRes == null && faviconBitmap == null) {
+    LaunchedEffect(url, isIncognito) {
+        if (!isIncognito && knownIconRes == null && faviconBitmap == null) {
             FaviconManager.loadFaviconAsync(context, url) { bmp ->
                 faviconBitmap = bmp
             }

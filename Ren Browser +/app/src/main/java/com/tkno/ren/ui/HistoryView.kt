@@ -1,6 +1,5 @@
 package com.tkno.ren.ui
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -387,6 +386,7 @@ fun HistoryScreen(
                         items(displayList, key = { it.id }) { item ->
                             HistoryRowItem(
                                 item = item,
+                                isIncognito = isIncognito,
                                 onOpen = { onOpenUrl(item.url) },
                                 onDelete = {
                                     if (isIncognito) {
@@ -408,16 +408,19 @@ fun HistoryScreen(
 @Composable
 private fun HistoryRowItem(
     item: HistoryItem,
+    isIncognito: Boolean = false,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var faviconBitmap by remember(item.url) { mutableStateOf<Bitmap?>(FaviconManager.getFavicon(context, item.url)) }
+    var faviconBitmap by remember(item.url, isIncognito) {
+        mutableStateOf<Bitmap?>(if (!isIncognito) FaviconManager.getFavicon(context, item.url) else null)
+    }
     val knownIconRes = remember(item.url) { FaviconManager.getKnownIconRes(item.url) }
 
-    LaunchedEffect(item.url) {
-        if (knownIconRes == null && faviconBitmap == null) {
+    LaunchedEffect(item.url, isIncognito) {
+        if (!isIncognito && knownIconRes == null && faviconBitmap == null) {
             FaviconManager.loadFaviconAsync(context, item.url) { bmp ->
                 faviconBitmap = bmp
             }
@@ -516,13 +519,5 @@ private fun HistoryRowItem(
                 modifier = Modifier.size(16.dp)
             )
         }
-    }
-}
-
-class HistoryView(
-    private val context: Context,
-    private val onOpenUrl: (String) -> Unit
-) {
-    fun refreshList() {
     }
 }

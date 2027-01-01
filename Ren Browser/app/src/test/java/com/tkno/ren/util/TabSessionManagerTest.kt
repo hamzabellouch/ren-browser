@@ -77,4 +77,28 @@ class TabSessionManagerTest {
         assertEquals("about:blank", emptyObj.url)
         assertFalse(emptyObj.isIncognito)
     }
+
+    @Test
+    fun testOpenSessionFileRoundTripAndFiltersIncognito() {
+        val tempDir = kotlin.io.path.createTempDirectory("ren-tab-session-test").toFile()
+        try {
+            val file = java.io.File(tempDir, "tab_session_v2.json")
+            val tabs = listOf(
+                SavedTab(id = "n1", title = "Normal", url = "https://example.com", isIncognito = false),
+                SavedTab(id = "i1", title = "Secret", url = "https://secret.example", isIncognito = true)
+            )
+            assertTrue(TabSessionManager.writeOpenSessionToFile(file, tabs, "n1", 0))
+            val loaded = TabSessionManager.readOpenSessionFromFile(file)
+            assertNotNull(loaded)
+            assertEquals(1, loaded!!.first.size)
+            assertEquals("n1", loaded.first[0].id)
+            assertEquals("n1", loaded.second)
+            assertEquals(0, loaded.third)
+
+            file.writeText("{not-valid-json", Charsets.UTF_8)
+            assertNull(TabSessionManager.readOpenSessionFromFile(file))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

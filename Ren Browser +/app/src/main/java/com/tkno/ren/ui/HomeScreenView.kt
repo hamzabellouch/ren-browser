@@ -2,10 +2,13 @@ package com.tkno.ren.ui
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import android.view.inputmethod.EditorInfo
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -86,11 +89,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -106,10 +111,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
@@ -322,7 +331,7 @@ data class ShortcutItem(
     val letter: String? = null
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun HomeScreenView(
     isBrowsing: Boolean,
@@ -346,11 +355,13 @@ fun HomeScreenView(
     onGoBack: () -> Unit = {},
     onGoForward: () -> Unit = {},
     tabsCount: Int = 1,
+    tabPulseToken: Long = 0L,
     onOpenTabs: () -> Unit = {},
     onTabsLongClick: () -> Unit = {},
     onNewTab: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     isTaskbarVisible: Boolean = true,
+    clearSearchFocusToken: Long = 0L,
     onToggleTaskbar: () -> Unit = {},
     onToggleFloatingBubble: () -> Unit = {},
     onBubblePositionChanged: (centerX: Float, centerY: Float, radius: Float) -> Unit = { _, _, _ -> },
@@ -360,12 +371,14 @@ fun HomeScreenView(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
 
     val prefs = remember { context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE) }
     var hideLabels by remember { mutableStateOf(prefs.getBoolean("hide_navigation_labels", false)) }
     var useClassicTaskbar by remember { mutableStateOf(prefs.getBoolean("use_classic_taskbar", false)) }
+    var landscapeSingleRow by remember { mutableStateOf(prefs.getBoolean("landscape_single_row_taskbar", false)) }
 
     val profilePrefs = remember { context.getSharedPreferences("ren_profile_prefs", Context.MODE_PRIVATE) }
     var avatarPath by remember { mutableStateOf(profilePrefs.getString("profile_avatar_path", "") ?: "") }
@@ -382,12 +395,26 @@ fun HomeScreenView(
         }
     }
 
-    val avatarBitmap = remember(avatarPath) {
-        if (avatarPath.isNotEmpty()) {
-            val file = java.io.File(avatarPath)
-            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
-        } else {
-            null
+    var avatarBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(avatarPath) {
+        avatarBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (avatarPath.isNotEmpty()) {
+                val file = java.io.File(avatarPath)
+                if (file.exists()) {
+                    runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
+                            sample *= 2
+                        }
+                        BitmapFactory.decodeFile(
+                            file.absolutePath,
+                            BitmapFactory.Options().apply { inSampleSize = sample }
+                        )
+                    }.getOrNull()
+                } else null
+            } else null
         }
     }
 
@@ -402,6 +429,8 @@ fun HomeScreenView(
                 hideLabels = p.getBoolean("hide_navigation_labels", false)
             } else if (key == "use_classic_taskbar") {
                 useClassicTaskbar = p.getBoolean("use_classic_taskbar", false)
+            } else if (key == "landscape_single_row_taskbar") {
+                landscapeSingleRow = p.getBoolean("landscape_single_row_taskbar", false)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -444,11 +473,34 @@ fun HomeScreenView(
     var bubbleDragX by remember { mutableFloatStateOf(initialBubbleXPx) }
     var bubbleDragY by remember { mutableFloatStateOf(0f) }
 
-    // Query real-time search suggestions when typing
-    LaunchedEffect(searchTextFieldValue.text, isSearchFocused, selectedSearchEngine) {
+    LaunchedEffect(screenWidthPx, screenHeightPx) {
+        val minX = with(density) { 8.dp.toPx() }
+        val maxX = (screenWidthPx - with(density) { 60.dp.toPx() }).coerceAtLeast(minX)
+        val minY = with(density) { 4.dp.toPx() }
+        val maxY = (screenHeightPx - with(density) { 100.dp.toPx() }).coerceAtLeast(minY)
+        bubbleDragX = bubbleDragX.coerceIn(minX, maxX)
+        if (bubbleDragY > 0f) {
+            bubbleDragY = bubbleDragY.coerceIn(minY, maxY)
+        }
+    }
+
+    // Query real-time search suggestions when typing (disabled in incognito and sandbox modes)
+    LaunchedEffect(searchTextFieldValue.text, isSearchFocused, selectedSearchEngine, isIncognitoActive, isSandboxActive) {
         val query = searchTextFieldValue.text.trim()
-        if (isSearchFocused && query.length >= 2 && !query.startsWith("http://", ignoreCase = true) && !query.startsWith("https://", ignoreCase = true)) {
-            val suggestions = SearchSuggestionManager.getSuggestions(context, query, selectedSearchEngine.id)
+        if (!isIncognitoActive &&
+            !isSandboxActive &&
+            isSearchFocused &&
+            query.length >= 2 &&
+            !query.startsWith("http://", ignoreCase = true) &&
+            !query.startsWith("https://", ignoreCase = true)
+        ) {
+            val suggestions = SearchSuggestionManager.getSuggestionsWithDebounce(
+                context = context,
+                query = query,
+                engineId = selectedSearchEngine.id,
+                isIncognito = isIncognitoActive,
+                isSandbox = isSandboxActive
+            )
             searchSuggestions = suggestions
         } else {
             searchSuggestions = emptyList()
@@ -490,6 +542,25 @@ fun HomeScreenView(
         focusManager.clearFocus()
     }
 
+    // Prevent soft keyboard from popping up automatically when entering browsing/new tab/reading mode
+    LaunchedEffect(clearSearchFocusToken) {
+        if (clearSearchFocusToken != 0L) {
+            isSearchFocused = false
+            shouldSelectAllOnNextFocus = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
+    LaunchedEffect(isBrowsing) {
+        if (isBrowsing) {
+            isSearchFocused = false
+            shouldSelectAllOnNextFocus = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
     // Load recent history items or default shortcuts
     LaunchedEffect(Unit) {
         recentShortcuts = loadShortcuts(context)
@@ -522,6 +593,35 @@ fun HomeScreenView(
         label = "loadingProgressAlpha"
     )
 
+    // Popup / new-tab pulse animation on the tabs counter circle
+    val tabBadgeScale = remember { Animatable(1f) }
+    val tabBadgeRingProgress = remember { Animatable(0f) }
+    var tabBadgeHighlighted by remember { mutableStateOf(false) }
+    var prevTabsCount by remember { mutableIntStateOf(tabsCount) }
+    var lastHandledPulseToken by remember { mutableStateOf(tabPulseToken) }
+    LaunchedEffect(tabPulseToken, tabsCount) {
+        val pulseTriggered = tabPulseToken > 0L && tabPulseToken != lastHandledPulseToken
+        val countIncreased = tabsCount > prevTabsCount
+        lastHandledPulseToken = tabPulseToken
+        prevTabsCount = tabsCount
+        if (pulseTriggered || countIncreased) {
+            tabBadgeHighlighted = true
+            launch {
+                tabBadgeRingProgress.snapTo(0f)
+                tabBadgeRingProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
+                )
+            }
+            tabBadgeScale.snapTo(1f)
+            tabBadgeScale.animateTo(1.34f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
+            tabBadgeScale.animateTo(0.92f, tween(durationMillis = 110))
+            tabBadgeScale.animateTo(1.1f, tween(durationMillis = 100))
+            tabBadgeScale.animateTo(1f, tween(durationMillis = 150))
+            tabBadgeHighlighted = false
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -531,6 +631,12 @@ fun HomeScreenView(
         val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val imeBottomDp = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
         val isImeVisible = imeBottomDp > 0.dp
+        val isLandscapeSingleRow = landscapeSingleRow &&
+            isBrowsing &&
+            !isFloatingBubbleMode &&
+            !isImeVisible &&
+            configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val compactDockWidth = if (hideLabels) 192.dp else 232.dp
 
         val taskbarTargetHeight = if (isTaskbarVisible) (if (hideLabels) 54.dp else 64.dp) else 0.dp
         val taskbarTargetMargin = if (isTaskbarVisible) (if (useClassicTaskbar) 0.dp else 16.dp) else 0.dp
@@ -544,6 +650,8 @@ fun HomeScreenView(
 
         val bottomOffset = if (isImeVisible) {
             imeBottomDp + 8.dp
+        } else if (isLandscapeSingleRow) {
+            navBarBottomDp + 10.dp
         } else {
             animatedTaskbarOffset + navBarBottomDp + (if (!isTaskbarVisible) 10.dp else 0.dp)
         }
@@ -552,7 +660,12 @@ fun HomeScreenView(
         val browsingTargetY = (maxHeight - bottomOffset - barHeight).coerceAtLeast(0.dp)
         val homeTopOffset = 146.dp
         val barTopOffset = lerp(homeTopOffset, browsingTargetY, transitionProgress)
-        val barHorizontalPadding = lerp(20.dp, if (useClassicTaskbar) 10.dp else 14.dp, transitionProgress)
+        val barHorizontalPadding = lerp(
+            20.dp,
+            if (isLandscapeSingleRow) 12.dp else if (useClassicTaskbar) 10.dp else 14.dp,
+            transitionProgress
+        )
+        val landscapeEndReserve = if (isLandscapeSingleRow && isTaskbarVisible) compactDockWidth + 8.dp else 0.dp
         val homeContentAlpha = (1f - transitionProgress * 1.5f).coerceIn(0f, 1f)
         val homeContentTranslationY = lerp(0.dp, (-25).dp, transitionProgress)
 
@@ -931,9 +1044,17 @@ fun HomeScreenView(
                     TextButton(
                         onClick = {
                             if (urlInput.isNotBlank()) {
-                                saveCustomShortcut(context, titleInput.trim(), urlInput.trim())
-                                recentShortcuts = loadShortcuts(context)
-                                showAddShortcutDialog = false
+                                val saved = saveCustomShortcut(context, titleInput.trim(), urlInput.trim())
+                                if (saved) {
+                                    recentShortcuts = loadShortcuts(context)
+                                    showAddShortcutDialog = false
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Please enter a valid http:// or https:// URL",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         }
                     ) {
@@ -1019,18 +1140,20 @@ fun HomeScreenView(
                     ) {
                         val tabText = if (tabsCount > 99) ":D" else tabsCount.toString()
                         val tabTextSize = if (tabsCount > 99) 7.5.sp else if (tabsCount >= 10) 8.5.sp else 10.sp
+                        val homeBadgeTint = if (tabBadgeHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         Box(
                             modifier = Modifier
+                                .scale(tabBadgeScale.value)
                                 .size(17.5.dp)
                                 .border(
-                                    border = BorderStroke(1.6.dp, MaterialTheme.colorScheme.onSurfaceVariant),
+                                    border = BorderStroke(if (tabBadgeHighlighted) 2.dp else 1.6.dp, homeBadgeTint),
                                     shape = RoundedCornerShape(4.dp)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = tabText,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = homeBadgeTint,
                                 style = TextStyle(
                                     fontSize = tabTextSize,
                                     fontWeight = FontWeight.Bold,
@@ -1055,7 +1178,8 @@ fun HomeScreenView(
                         onClick = onOpenProfile,
                         modifier = Modifier.size(40.dp)
                     ) {
-                        if (avatarBitmap != null) {
+                        val currentAvatar = avatarBitmap
+                        if (currentAvatar != null) {
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)
@@ -1069,7 +1193,7 @@ fun HomeScreenView(
                                 contentAlignment = Alignment.Center
                             ) {
                                 androidx.compose.foundation.Image(
-                                    bitmap = avatarBitmap.asImageBitmap(),
+                                    bitmap = currentAvatar.asImageBitmap(),
                                     contentDescription = "Profile",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -1089,10 +1213,10 @@ fun HomeScreenView(
         }
 
         // 2. Animated Search Bar Capsule, 3 Action Circles, & Floating Draggable Google Bubble
-        val fullWidth = maxWidth - (barHorizontalPadding * 2)
+        val fullWidth = (maxWidth - (barHorizontalPadding * 2) - landscapeEndReserve).coerceAtLeast(160.dp)
         val circleButtonsAlpha = (transitionProgress * 2.5f - 1.5f).coerceIn(0f, 1f) * (1f - bubbleProgress)
-        val buttonSpacing = 6.dp
-        val circleSize = barHeight
+        val buttonSpacing = if (isLandscapeSingleRow) 5.dp else 6.dp
+        val circleSize = if (isLandscapeSingleRow) 42.dp else barHeight
 
         val animatedButtonSize by animateDpAsState(
             targetValue = if (isBrowsing && !isFloatingBubbleMode) circleSize else 0.dp,
@@ -1104,10 +1228,11 @@ fun HomeScreenView(
         val currentY = lerp(barTopOffset, with(density) { bubbleDragY.toDp() }, bubbleProgress)
         val containerWidth = lerp(fullWidth, 52.dp, bubbleProgress)
         val containerHeight = lerp(barHeight, 52.dp, bubbleProgress)
-        // Navigation Action Circles Above Search Capsule (Back ⬅️, Forward ➡️)
+        // Navigation Action Circles Above Search Capsule (Back ⬅️, Forward ➡️) — moved inline on landscape single row
         val topNavButtonSize = 42.dp
         val topNavButtonsGap = 8.dp
-        val showTopNavButtons = isBrowsing && !isFloatingBubbleMode && !isSearchFocused
+        val showTopNavButtons = isBrowsing && !isFloatingBubbleMode && !isSearchFocused && !isLandscapeSingleRow
+        val showInlineNavButtons = isLandscapeSingleRow && !isSearchFocused && !isFloatingBubbleMode
         val animatedTopNavButtonSize by animateDpAsState(
             targetValue = if (showTopNavButtons) topNavButtonSize else 0.dp,
             animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
@@ -1199,6 +1324,55 @@ fun HomeScreenView(
                                     tint = if (canGoForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                     modifier = Modifier.size(20.dp)
                                 )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(buttonSpacing))
+
+                        // Circle 3: Reload / Stop Loading Button
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = CircleShape,
+                            shadowElevation = if (isBrowsing) 8.dp else 4.dp,
+                            modifier = Modifier
+                                .size(animatedTopNavButtonSize)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (isPageLoading) {
+                                        onStopLoading()
+                                    } else {
+                                        onReload()
+                                    }
+                                }
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Crossfade(
+                                    targetState = isPageLoading,
+                                    animationSpec = tween(durationMillis = 200),
+                                    label = "TopNavReloadStopCrossfade"
+                                ) { loading ->
+                                    if (loading) {
+                                        Icon(
+                                            imageVector = CustomIcons.Close,
+                                            contentDescription = "Stop Loading",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = CustomIcons.Refresh,
+                                            contentDescription = "Reload",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -1323,6 +1497,102 @@ fun HomeScreenView(
                     onSearchBarBoundsChanged(bounds.left, bounds.top, bounds.right, bounds.bottom)
                 }
         ) {
+            // Inline Back & Forward Circles on the left when Landscape Single-Row Taskbar is active
+            if (showInlineNavButtons && animatedButtonSize > 1.dp) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = CircleShape,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(animatedButtonSize)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            onGoBack()
+                        }
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = ArrowBackIcon,
+                            contentDescription = "Back",
+                            tint = if (canGoBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(buttonSpacing))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = CircleShape,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(animatedButtonSize)
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = canGoForward,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            onGoForward()
+                        }
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = ArrowForwardIcon,
+                            contentDescription = "Forward",
+                            tint = if (canGoForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(buttonSpacing))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = CircleShape,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(animatedButtonSize)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (isPageLoading) {
+                                onStopLoading()
+                            } else {
+                                onReload()
+                            }
+                        }
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Crossfade(
+                            targetState = isPageLoading,
+                            animationSpec = tween(durationMillis = 200),
+                            label = "InlineReloadStopCrossfade"
+                        ) { loading ->
+                            if (loading) {
+                                Icon(
+                                    imageVector = CustomIcons.Close,
+                                    contentDescription = "Stop Loading",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = CustomIcons.Refresh,
+                                    contentDescription = "Reload",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(buttonSpacing))
+            }
+
             // Main Search Capsule
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1478,111 +1748,92 @@ fun HomeScreenView(
                                         )
                                     }
 
-                                    BasicTextField(
-                                        value = searchTextFieldValue,
-                                        onValueChange = { newValue ->
-                                            if (shouldSelectAllOnNextFocus) {
-                                                shouldSelectAllOnNextFocus = false
-                                                if (newValue.text == searchTextFieldValue.text && newValue.text.isNotEmpty()) {
-                                                    searchTextFieldValue = newValue.copy(
-                                                        selection = TextRange(0, newValue.text.length)
-                                                    )
-                                                    return@BasicTextField
-                                                }
-                                            }
-                                            searchTextFieldValue = newValue
-                                        },
-                                        singleLine = true,
-                                        textStyle = TextStyle(
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontSize = 14.5.sp
-                                        ),
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(
-                                            onSearch = {
-                                                val query = searchTextFieldValue.text.trim()
-                                                if (query.isNotBlank()) {
-                                                    isSubmittingSearch = true
-                                                    focusManager.clearFocus()
-                                                    searchTextFieldValue = TextFieldValue(query, selection = TextRange.Zero)
-                                                    onSearch(query)
-                                                }
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .onFocusChanged { focusState ->
-                                                if (focusState.isFocused) {
-                                                    if (!isSearchFocused && searchTextFieldValue.text.isNotEmpty()) {
-                                                        shouldSelectAllOnNextFocus = true
-                                                        searchTextFieldValue = searchTextFieldValue.copy(
-                                                            selection = TextRange(0, searchTextFieldValue.text.length)
-                                                        )
-                                                    }
-                                                } else {
+                                    val searchFieldContent: @Composable () -> Unit = {
+                                        BasicTextField(
+                                            value = searchTextFieldValue,
+                                            onValueChange = { newValue ->
+                                                if (shouldSelectAllOnNextFocus) {
                                                     shouldSelectAllOnNextFocus = false
-                                                    if (!isSubmittingSearch) {
-                                                        if (isBrowsing && currentUrl.isNotBlank() && currentUrl != "about:blank") {
-                                                            searchTextFieldValue = TextFieldValue(
-                                                                text = SiteConfigManager.formatUrlForDisplay(currentUrl, showFullUrl),
-                                                                selection = TextRange.Zero
-                                                            )
-                                                        } else {
+                                                    if (newValue.text == searchTextFieldValue.text && newValue.text.isNotEmpty()) {
+                                                        searchTextFieldValue = newValue.copy(
+                                                            selection = TextRange(0, newValue.text.length)
+                                                        )
+                                                        return@BasicTextField
+                                                    }
+                                                }
+                                                searchTextFieldValue = newValue
+                                            },
+                                            singleLine = true,
+                                            textStyle = TextStyle(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 14.5.sp
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            keyboardOptions = KeyboardOptions(
+                                                imeAction = ImeAction.Search,
+                                                autoCorrectEnabled = !isIncognitoActive
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onSearch = {
+                                                    val query = searchTextFieldValue.text.trim()
+                                                    if (query.isNotBlank()) {
+                                                        isSubmittingSearch = true
+                                                        focusManager.clearFocus()
+                                                        searchTextFieldValue = TextFieldValue(query, selection = TextRange.Zero)
+                                                        onSearch(query)
+                                                    }
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        if (!isSearchFocused && searchTextFieldValue.text.isNotEmpty()) {
+                                                            shouldSelectAllOnNextFocus = true
                                                             searchTextFieldValue = searchTextFieldValue.copy(
-                                                                selection = TextRange.Zero
+                                                                selection = TextRange(0, searchTextFieldValue.text.length)
                                                             )
                                                         }
+                                                    } else {
+                                                        shouldSelectAllOnNextFocus = false
+                                                        if (!isSubmittingSearch) {
+                                                            if (isBrowsing && currentUrl.isNotBlank() && currentUrl != "about:blank") {
+                                                                searchTextFieldValue = TextFieldValue(
+                                                                    text = SiteConfigManager.formatUrlForDisplay(currentUrl, showFullUrl),
+                                                                    selection = TextRange.Zero
+                                                                )
+                                                            } else {
+                                                                searchTextFieldValue = searchTextFieldValue.copy(
+                                                                    selection = TextRange.Zero
+                                                                )
+                                                            }
+                                                        }
+                                                        isSubmittingSearch = false
                                                     }
-                                                    isSubmittingSearch = false
+                                                    isSearchFocused = focusState.isFocused
                                                 }
-                                                isSearchFocused = focusState.isFocused
-                                            }
-                                    )
-                                }
+                                        )
+                                    }
 
-                                // Right action icon: Reload or Stop Loading when browsing
-                                if (isBrowsing) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    // Reload / Stop Loading icon button
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null
-                                            ) {
-                                                if (isPageLoading) {
-                                                    onStopLoading()
-                                                } else {
-                                                    onReload()
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Crossfade(
-                                            targetState = isPageLoading,
-                                            animationSpec = tween(durationMillis = 200),
-                                            label = "ReloadStopCrossfade"
-                                        ) { loading ->
-                                            if (loading) {
-                                                Icon(
-                                                    imageVector = CustomIcons.Close,
-                                                    contentDescription = "Stop Loading",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = CustomIcons.Refresh,
-                                                    contentDescription = "Reload",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
+                                    if (isIncognitoActive) {
+                                        InterceptPlatformTextInput(
+                                            interceptor = { request, nextHandler ->
+                                                nextHandler.startInputMethod(
+                                                    PlatformTextInputMethodRequest { outAttributes ->
+                                                        outAttributes.imeOptions =
+                                                            outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                                                        request.createInputConnection(outAttributes).also {
+                                                            outAttributes.imeOptions =
+                                                                outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                                                        }
+                                                    }
                                                 )
                                             }
+                                        ) {
+                                            searchFieldContent()
                                         }
+                                    } else {
+                                        searchFieldContent()
                                     }
                                 }
                             }
@@ -1595,60 +1846,83 @@ fun HomeScreenView(
             if (animatedButtonSize > 1.dp && circleButtonsAlpha > 0.001f) {
                 Spacer(modifier = Modifier.width(buttonSpacing))
 
-                // Circle 1: Tabs Button (🔲 Counter)
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = CircleShape,
-                    shadowElevation = if (isBrowsing) 8.dp else 4.dp,
-                    modifier = Modifier
-                        .size(animatedButtonSize)
-                        .alpha(circleButtonsAlpha)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {
-                                onOpenTabs()
-                            },
-                            onLongClick = {
-                                onTabsLongClick()
-                            }
-                        )
+                // Circle 1: Tabs Button (🔲 Counter) with expanding popup pulse animation
+                val ringAlpha = ((1f - tabBadgeRingProgress.value) * if (tabBadgeRingProgress.value > 0.001f && tabBadgeRingProgress.value < 0.999f) 0.75f else 0f).coerceIn(0f, 1f)
+                val ringScale = 1f + (tabBadgeRingProgress.value * 0.45f)
+                val activeBadgeBorderColor = if (tabBadgeHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                Box(
+                    modifier = Modifier.size(animatedButtonSize),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        // Chrome-style rounded square tab counter badge
-                        val tabText = if (tabsCount > 99) ":D" else tabsCount.toString()
-                        val tabTextSize = if (tabsCount > 99) 7.5.sp else if (tabsCount >= 10) 8.5.sp else 10.sp
-
+                    if (ringAlpha > 0.01f) {
                         Box(
                             modifier = Modifier
-                                .size(16.5.dp)
+                                .size(animatedButtonSize)
+                                .scale(ringScale)
+                                .alpha(ringAlpha)
                                 .border(
-                                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface),
-                                    shape = RoundedCornerShape(3.5.dp)
-                                ),
+                                    width = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape
+                                )
+                        )
+                    }
+                    Surface(
+                        color = if (tabBadgeHighlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = CircleShape,
+                        border = if (tabBadgeHighlighted) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        shadowElevation = if (isBrowsing) 8.dp else 4.dp,
+                        modifier = Modifier
+                            .size(animatedButtonSize)
+                            .scale(tabBadgeScale.value)
+                            .alpha(circleButtonsAlpha)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    onOpenTabs()
+                                },
+                                onLongClick = {
+                                    onTabsLongClick()
+                                }
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = tabText,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = TextStyle(
-                                    fontSize = tabTextSize,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    lineHeight = tabTextSize,
-                                    platformStyle = @Suppress("DEPRECATION") PlatformTextStyle(
-                                        includeFontPadding = false
+                            // Chrome-style rounded square tab counter badge
+                            val tabText = if (tabsCount > 99) ":D" else tabsCount.toString()
+                            val tabTextSize = if (tabsCount > 99) 7.5.sp else if (tabsCount >= 10) 8.5.sp else 10.sp
+
+                            Box(
+                                modifier = Modifier
+                                    .size(16.5.dp)
+                                    .border(
+                                        border = BorderStroke(1.5.dp, activeBadgeBorderColor),
+                                        shape = RoundedCornerShape(3.5.dp)
                                     ),
-                                    lineHeightStyle = LineHeightStyle(
-                                        alignment = LineHeightStyle.Alignment.Center,
-                                        trim = LineHeightStyle.Trim.Both
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = tabText,
+                                    color = activeBadgeBorderColor,
+                                    style = TextStyle(
+                                        fontSize = tabTextSize,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                        lineHeight = tabTextSize,
+                                        platformStyle = @Suppress("DEPRECATION") PlatformTextStyle(
+                                            includeFontPadding = false
+                                        ),
+                                        lineHeightStyle = LineHeightStyle(
+                                            alignment = LineHeightStyle.Alignment.Center,
+                                            trim = LineHeightStyle.Trim.Both
+                                        )
                                     )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -2013,14 +2287,28 @@ private fun getCustomShortcuts(context: Context): List<ShortcutItem> {
     return list
 }
 
-private fun saveCustomShortcut(context: Context, title: String, url: String) {
+private fun saveCustomShortcut(context: Context, title: String, url: String): Boolean {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return false
+    val lower = trimmed.lowercase(java.util.Locale.ROOT)
+    val dangerousSchemes = listOf("javascript:", "data:", "file:", "content:", "vbscript:", "about:", "blob:")
+    if (dangerousSchemes.any { lower.startsWith(it) }) return false
+    if (lower.contains("://") && !lower.startsWith("http://") && !lower.startsWith("https://")) return false
+
+    val formattedUrl = if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+        "https://$trimmed"
+    } else {
+        trimmed
+    }
+    val parsed = try { URI(formattedUrl) } catch (_: Exception) { return false }
+    if ((parsed.scheme?.equals("http", true) != true && parsed.scheme?.equals("https", true) != true) ||
+        parsed.host.isNullOrBlank()
+    ) {
+        return false
+    }
+
     val prefs = context.getSharedPreferences(SHORTCUTS_PREFS, Context.MODE_PRIVATE)
     val existing = getCustomShortcuts(context).toMutableList()
-    val formattedUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) {
-        "https://$url"
-    } else {
-        url
-    }
     val domain = extractDomain(formattedUrl)
     val cleanTitle = title.ifBlank { domain }
     val letter = domain.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "W"
@@ -2047,6 +2335,7 @@ private fun saveCustomShortcut(context: Context, title: String, url: String) {
         }
         prefs.edit().putString(KEY_CUSTOM_SHORTCUTS, array.toString()).apply()
     }
+    return true
 }
 
 private fun deleteCustomShortcut(context: Context, url: String) {

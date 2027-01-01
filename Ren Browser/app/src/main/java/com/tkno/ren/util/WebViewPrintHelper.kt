@@ -41,25 +41,27 @@ object WebViewPrintHelper {
         activity: Activity,
         webView: WebView,
         jobName: String,
-        overlayToHide: View? = null
+        overlayToHide: View? = null,
+        overlaysToHide: List<View> = listOfNotNull(overlayToHide)
     ) {
         val viewportWidth = webView.width
         val viewportHeight = webView.height
         if (viewportWidth <= 0 || viewportHeight <= 0) {
-            Toast.makeText(activity, "Page not ready to print", Toast.LENGTH_SHORT).show()
+            ToastUtil.show(activity, "Page not ready to print", Toast.LENGTH_SHORT)
             return
         }
 
         val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
         if (printManager == null) {
-            Toast.makeText(activity, "Print service unavailable", Toast.LENGTH_SHORT).show()
+            ToastUtil.show(activity, "Print service unavailable", Toast.LENGTH_SHORT)
             return
         }
 
         val originalScrollX = webView.scrollX
         val originalScrollY = webView.scrollY
-        val previousOverlayVisibility = overlayToHide?.visibility
-        overlayToHide?.visibility = View.INVISIBLE
+        val targetOverlays = overlaysToHide.distinct()
+        val previousVisibilities = targetOverlays.associateWith { it.visibility }
+        targetOverlays.forEach { it.visibility = View.INVISIBLE }
 
         @Suppress("DEPRECATION")
         val contentHeightPx = (webView.contentHeight * webView.scale)
@@ -68,12 +70,13 @@ object WebViewPrintHelper {
 
         val capturedPages = mutableListOf<Bitmap>()
         val mainHandler = Handler(Looper.getMainLooper())
-        Toast.makeText(activity, "Preparing PDF...", Toast.LENGTH_SHORT).show()
+        val maxPagesReached = contentHeightPx > viewportHeight * MAX_PAGES
+        val maxBitmapWidth = 1080
 
         fun restoreUi() {
             webView.scrollTo(originalScrollX, originalScrollY)
-            if (previousOverlayVisibility != null) {
-                overlayToHide?.visibility = previousOverlayVisibility
+            for ((view, prevVis) in previousVisibilities) {
+                view.visibility = prevVis
             }
         }
 
@@ -84,8 +87,13 @@ object WebViewPrintHelper {
                 return
             }
             if (capturedPages.isEmpty()) {
-                Toast.makeText(activity, "Failed to capture page", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(activity, "Failed to capture page", Toast.LENGTH_SHORT)
                 return
+            }
+            if (maxPagesReached) {
+                ToastUtil.show(activity, "Document truncated at $MAX_PAGES pages", Toast.LENGTH_LONG)
+            } else {
+                ToastUtil.show(activity, "Preparing PDF...", Toast.LENGTH_SHORT)
             }
             val adapter = BitmapPagesPrintAdapter(activity, capturedPages, jobName)
             val attrs = PrintAttributes.Builder()
@@ -95,8 +103,9 @@ object WebViewPrintHelper {
             printManager.print(jobName, adapter, attrs)
         }
 
-        fun drawFallbackSoftware(sliceBmp: Bitmap, topCropInViewport: Int) {
+        fun drawFallbackSoftware(sliceBmp: Bitmap, topCropInViewport: Int, scaleFactor: Float) {
             val canvas = Canvas(sliceBmp)
+            canvas.scale(scaleFactor, scaleFactor)
             canvas.translate(0f, -topCropInViewport.toFloat())
             webView.draw(canvas)
         }
@@ -129,7 +138,26 @@ object WebViewPrintHelper {
                     .coerceAtMost(contentHeightPx - capturedBottom)
                     .coerceAtLeast(1)
 
-                val sliceBmp = Bitmap.createBitmap(viewportWidth, sliceHeight, Bitmap.Config.ARGB_8888)
+                val scaleFactor = if (viewportWidth > maxBitmapWidth) {
+                    maxBitmapWidth.toFloat() / viewportWidth.toFloat()
+                } else {
+                    1f
+                }
+                val targetWidth = (viewportWidth * scaleFactor).roundToInt().coerceAtLeast(1)
+                val targetHeight = (sliceHeight * scaleFactor).roundToInt().coerceAtLeast(1)
+
+                val sliceBmp = try {
+                    Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.RGB_565)
+                } catch (_: OutOfMemoryError) {
+                    if (capturedPages.isNotEmpty()) {
+                        ToastUtil.show(activity, "Memory limit reached; printing captured pages", Toast.LENGTH_LONG)
+                        finishCapture()
+                    } else {
+                        restoreUi()
+                        ToastUtil.show(activity, "Not enough memory to print this page", Toast.LENGTH_SHORT)
+                    }
+                    return@postDelayed
+                }
 
                 fun onSliceReady() {
                     capturedPages.add(sliceBmp)
@@ -157,18 +185,18 @@ object WebViewPrintHelper {
                             sliceBmp,
                             { copyResult ->
                                 if (copyResult != PixelCopy.SUCCESS) {
-                                    drawFallbackSoftware(sliceBmp, topCropInViewport)
+                                    drawFallbackSoftware(sliceBmp, topCropInViewport, scaleFactor)
                                 }
                                 onSliceReady()
                             },
                             mainHandler
                         )
                     } catch (_: Exception) {
-                        drawFallbackSoftware(sliceBmp, topCropInViewport)
+                        drawFallbackSoftware(sliceBmp, topCropInViewport, scaleFactor)
                         onSliceReady()
                     }
                 } else {
-                    drawFallbackSoftware(sliceBmp, topCropInViewport)
+                    drawFallbackSoftware(sliceBmp, topCropInViewport, scaleFactor)
                     onSliceReady()
                 }
             }, delay)

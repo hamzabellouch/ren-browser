@@ -2,7 +2,6 @@ package com.tkno.ren.util
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,7 +15,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.UUID
-import java.util.regex.Pattern
 
 data class UserScript(
     val id: String,
@@ -25,6 +23,7 @@ data class UserScript(
     var version: String = "1.0",
     var author: String = "",
     var matchPatterns: List<String> = listOf("*"),
+    var excludePatterns: List<String> = emptyList(),
     var runAt: String = "document-end", // "document-start", "document-end", "document-idle"
     var isEnabled: Boolean = true,
     var sourceUrl: String? = null,
@@ -40,6 +39,11 @@ object ScriptManager {
     private const val PREFS_NAME = "ren_scripts_prefs"
     private const val KEY_SCRIPTS_ENABLED = "scripts_enabled"
     private const val KEY_SCRIPTS_JSON = "scripts_json"
+    private const val MAX_SCRIPT_CHARS = 2 * 1024 * 1024 // 2 MB
+    private const val MAX_REDIRECTS = 5
+    private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,80}$")
+
+    private val scriptLock = Any()
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -59,12 +63,25 @@ object ScriptManager {
         return dir
     }
 
+    private fun resolveScriptFile(context: Context, scriptId: String): File? {
+        if (!SAFE_ID_REGEX.matches(scriptId)) return null
+        val dir = getScriptsDir(context)
+        val file = File(dir, "$scriptId.js")
+        return try {
+            val dirCanon = dir.canonicalPath
+            val fileCanon = file.canonicalPath
+            if (fileCanon.startsWith(dirCanon + File.separator)) file else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun getScriptCode(context: Context, scriptId: String): String {
-        val file = File(getScriptsDir(context), "$scriptId.js")
+        val file = resolveScriptFile(context, scriptId) ?: return ""
         return if (file.exists()) {
             try {
-                file.readText()
-            } catch (e: Exception) {
+                file.readText(Charsets.UTF_8)
+            } catch (_: Exception) {
                 ""
             }
         } else {
@@ -73,93 +90,126 @@ object ScriptManager {
     }
 
     fun saveScriptCode(context: Context, scriptId: String, code: String) {
+        val file = resolveScriptFile(context, scriptId) ?: return
         try {
-            val file = File(getScriptsDir(context), "$scriptId.js")
-            file.writeText(code)
+            file.writeText(code, Charsets.UTF_8)
         } catch (e: Exception) {
             e.printStackTrace()
         }
     }
 
     fun getScripts(context: Context): List<UserScript> {
-        val jsonStr = getPrefs(context).getString(KEY_SCRIPTS_JSON, null) ?: return emptyList()
-        val list = mutableListOf<UserScript>()
-        try {
-            val arr = JSONArray(jsonStr)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val matchPatterns = mutableListOf<String>()
-                val matchesArr = obj.optJSONArray("matchPatterns")
-                if (matchesArr != null) {
-                    for (j in 0 until matchesArr.length()) {
-                        matchPatterns.add(matchesArr.getString(j))
+        synchronized(scriptLock) {
+            val jsonStr = getPrefs(context).getString(KEY_SCRIPTS_JSON, null) ?: return emptyList()
+            val list = mutableListOf<UserScript>()
+            try {
+                val arr = JSONArray(jsonStr)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val matchPatterns = mutableListOf<String>()
+                    val matchesArr = obj.optJSONArray("matchPatterns")
+                    if (matchesArr != null) {
+                        for (j in 0 until matchesArr.length()) {
+                            matchPatterns.add(matchesArr.getString(j))
+                        }
                     }
-                }
-                if (matchPatterns.isEmpty()) {
-                    matchPatterns.add("*")
-                }
+                    if (matchPatterns.isEmpty()) {
+                        matchPatterns.add("*")
+                    }
 
-                list.add(
-                    UserScript(
-                        id = obj.optString("id", UUID.randomUUID().toString()),
-                        name = obj.optString("name", "Unnamed Script"),
-                        description = obj.optString("description", ""),
-                        version = obj.optString("version", "1.0"),
-                        author = obj.optString("author", ""),
-                        matchPatterns = matchPatterns,
-                        runAt = obj.optString("runAt", "document-end"),
-                        isEnabled = obj.optBoolean("isEnabled", true),
-                        sourceUrl = if (obj.has("sourceUrl")) obj.optString("sourceUrl") else null,
-                        lastUpdatedTime = obj.optLong("lastUpdatedTime", System.currentTimeMillis())
+                    val excludePatterns = mutableListOf<String>()
+                    val excludesArr = obj.optJSONArray("excludePatterns")
+                    if (excludesArr != null) {
+                        for (j in 0 until excludesArr.length()) {
+                            excludePatterns.add(excludesArr.getString(j))
+                        }
+                    }
+
+                    val id = obj.optString("id", UUID.randomUUID().toString())
+                    if (!SAFE_ID_REGEX.matches(id)) continue
+
+                    list.add(
+                        UserScript(
+                            id = id,
+                            name = obj.optString("name", "Unnamed Script"),
+                            description = obj.optString("description", ""),
+                            version = obj.optString("version", "1.0"),
+                            author = obj.optString("author", ""),
+                            matchPatterns = matchPatterns,
+                            excludePatterns = excludePatterns,
+                            runAt = obj.optString("runAt", "document-end"),
+                            isEnabled = obj.optBoolean("isEnabled", true),
+                            sourceUrl = if (obj.has("sourceUrl") && !obj.isNull("sourceUrl")) obj.optString("sourceUrl") else null,
+                            lastUpdatedTime = obj.optLong("lastUpdatedTime", System.currentTimeMillis())
+                        )
                     )
-                )
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+            return list
         }
-        return list
     }
 
     fun saveScripts(context: Context, list: List<UserScript>) {
-        val arr = JSONArray()
-        for (item in list) {
-            val obj = JSONObject().apply {
-                put("id", item.id)
-                put("name", item.name)
-                put("description", item.description)
-                put("version", item.version)
-                put("author", item.author)
-                val matchesArr = JSONArray()
-                for (p in item.matchPatterns) {
-                    matchesArr.put(p)
+        synchronized(scriptLock) {
+            val arr = JSONArray()
+            for (item in list) {
+                val obj = JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("description", item.description)
+                    put("version", item.version)
+                    put("author", item.author)
+                    val matchesArr = JSONArray()
+                    for (p in item.matchPatterns) {
+                        matchesArr.put(p)
+                    }
+                    put("matchPatterns", matchesArr)
+                    val excludesArr = JSONArray()
+                    for (p in item.excludePatterns) {
+                        excludesArr.put(p)
+                    }
+                    put("excludePatterns", excludesArr)
+                    put("runAt", item.runAt)
+                    put("isEnabled", item.isEnabled)
+                    if (item.sourceUrl != null) put("sourceUrl", item.sourceUrl)
+                    put("lastUpdatedTime", item.lastUpdatedTime)
                 }
-                put("matchPatterns", matchesArr)
-                put("runAt", item.runAt)
-                put("isEnabled", item.isEnabled)
-                if (item.sourceUrl != null) put("sourceUrl", item.sourceUrl)
-                put("lastUpdatedTime", item.lastUpdatedTime)
+                arr.put(obj)
             }
-            arr.put(obj)
+            getPrefs(context).edit().putString(KEY_SCRIPTS_JSON, arr.toString()).apply()
         }
-        getPrefs(context).edit().putString(KEY_SCRIPTS_JSON, arr.toString()).apply()
     }
 
     fun toggleScript(context: Context, id: String, isEnabled: Boolean) {
-        val list = getScripts(context).toMutableList()
-        val index = list.indexOfFirst { it.id == id }
-        if (index >= 0) {
-            list[index].isEnabled = isEnabled
-            saveScripts(context, list)
+        synchronized(scriptLock) {
+            val list = getScripts(context).toMutableList()
+            val index = list.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                list[index].isEnabled = isEnabled
+                saveScripts(context, list)
+            }
         }
     }
 
     fun deleteScript(context: Context, id: String) {
-        val list = getScripts(context).filterNot { it.id == id }
-        saveScripts(context, list)
-        try {
-            val file = File(getScriptsDir(context), "$id.js")
-            if (file.exists()) file.delete()
-        } catch (_: Exception) {}
+        synchronized(scriptLock) {
+            val list = getScripts(context).filterNot { it.id == id }
+            saveScripts(context, list)
+            val file = resolveScriptFile(context, id)
+            try {
+                if (file != null && file.exists()) file.delete()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun extractDirectiveValue(content: String, directive: String): String? {
+        if (!content.startsWith(directive, ignoreCase = true)) return null
+        if (content.length == directive.length) return ""
+        val nextChar = content[directive.length]
+        if (!nextChar.isWhitespace()) return null
+        return content.substring(directive.length).trim()
     }
 
     // Parses standard Greasemonkey / Tampermonkey header metadata from script code
@@ -168,8 +218,10 @@ object ScriptManager {
         var description = ""
         var version = "1.0"
         var author = ""
-        var sourceUrl: String? = null
+        var downloadUrl: String? = null
+        var updateUrl: String? = null
         val matchPatterns = mutableListOf<String>()
+        val excludePatterns = mutableListOf<String>()
         var runAt = "document-end"
 
         val lines = code.lines()
@@ -187,34 +239,32 @@ object ScriptManager {
             }
             if (inMeta && trimmed.startsWith("//")) {
                 val content = trimmed.substring(2).trim()
-                if (content.startsWith("@name", ignoreCase = true)) {
-                    name = content.substring(5).trim().ifBlank { name }
-                } else if (content.startsWith("@description", ignoreCase = true)) {
-                    description = content.substring(12).trim()
-                } else if (content.startsWith("@version", ignoreCase = true)) {
-                    version = content.substring(8).trim().ifBlank { version }
-                } else if (content.startsWith("@author", ignoreCase = true)) {
-                    author = content.substring(7).trim()
-                } else if (content.startsWith("@match", ignoreCase = true)) {
-                    val pattern = content.substring(6).trim()
-                    if (pattern.isNotEmpty()) matchPatterns.add(pattern)
-                } else if (content.startsWith("@include", ignoreCase = true)) {
-                    val pattern = content.substring(8).trim()
-                    if (pattern.isNotEmpty()) matchPatterns.add(pattern)
-                } else if (content.startsWith("@updateURL", ignoreCase = true)) {
-                    val u = content.substring(10).trim()
-                    if (u.isNotEmpty()) sourceUrl = u
-                } else if (content.startsWith("@downloadURL", ignoreCase = true)) {
-                    val u = content.substring(12).trim()
-                    if (u.isNotEmpty() && sourceUrl == null) sourceUrl = u
-                } else if (content.startsWith("@run-at", ignoreCase = true)) {
-                    val r = content.substring(7).trim().lowercase(Locale.ROOT)
-                    if (r.contains("start")) {
-                        runAt = "document-start"
-                    } else if (r.contains("idle")) {
-                        runAt = "document-idle"
-                    } else {
-                        runAt = "document-end"
+                extractDirectiveValue(content, "@name")?.let {
+                    if (it.isNotBlank()) name = it
+                } ?: extractDirectiveValue(content, "@description")?.let {
+                    description = it
+                } ?: extractDirectiveValue(content, "@version")?.let {
+                    if (it.isNotBlank()) version = it
+                } ?: extractDirectiveValue(content, "@author")?.let {
+                    author = it
+                } ?: extractDirectiveValue(content, "@match")?.let {
+                    if (it.isNotEmpty()) matchPatterns.add(it)
+                } ?: extractDirectiveValue(content, "@include")?.let {
+                    if (it.isNotEmpty()) matchPatterns.add(it)
+                } ?: extractDirectiveValue(content, "@exclude-match")?.let {
+                    if (it.isNotEmpty()) excludePatterns.add(it)
+                } ?: extractDirectiveValue(content, "@exclude")?.let {
+                    if (it.isNotEmpty()) excludePatterns.add(it)
+                } ?: extractDirectiveValue(content, "@downloadURL")?.let {
+                    if (it.isNotEmpty() && it.startsWith("https://", ignoreCase = true)) downloadUrl = it
+                } ?: extractDirectiveValue(content, "@updateURL")?.let {
+                    if (it.isNotEmpty() && it.startsWith("https://", ignoreCase = true)) updateUrl = it
+                } ?: extractDirectiveValue(content, "@run-at")?.let {
+                    val r = it.lowercase(Locale.ROOT)
+                    runAt = when {
+                        r.contains("start") -> "document-start"
+                        r.contains("idle") -> "document-idle"
+                        else -> "document-end"
                     }
                 }
             }
@@ -231,41 +281,132 @@ object ScriptManager {
             version = version,
             author = author,
             matchPatterns = matchPatterns,
+            excludePatterns = excludePatterns,
             runAt = runAt,
             isEnabled = true,
-            sourceUrl = sourceUrl,
+            sourceUrl = downloadUrl ?: updateUrl,
             lastUpdatedTime = System.currentTimeMillis()
         )
     }
 
     fun addScript(context: Context, code: String, sourceUrl: String? = null): UserScript {
-        val script = parseScriptMetadata(code)
-        if (sourceUrl != null) {
-            script.sourceUrl = sourceUrl
-        }
-        saveScriptCode(context, script.id, code)
+        synchronized(scriptLock) {
+            val script = parseScriptMetadata(code)
+            val safeSource = sourceUrl?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            if (safeSource != null) {
+                script.sourceUrl = safeSource
+            }
 
-        val list = getScripts(context).toMutableList()
-        val existingIndex = list.indexOfFirst { it.name.equals(script.name, ignoreCase = true) || (script.sourceUrl != null && it.sourceUrl == script.sourceUrl) }
-        if (existingIndex >= 0) {
-            // Update existing script
-            val existing = list[existingIndex]
-            existing.name = script.name
-            existing.description = script.description
-            existing.version = script.version
-            existing.author = script.author
-            existing.matchPatterns = script.matchPatterns
-            existing.runAt = script.runAt
-            existing.lastUpdatedTime = System.currentTimeMillis()
-            if (script.sourceUrl != null) existing.sourceUrl = script.sourceUrl
-            saveScriptCode(context, existing.id, code)
-            saveScripts(context, list)
-            return existing
-        } else {
-            list.add(script)
-            saveScripts(context, list)
-            return script
+            val list = getScripts(context).toMutableList()
+            val hasCustomName = !script.name.equals("Custom Script", ignoreCase = true)
+            val existingIndex = list.indexOfFirst { existing ->
+                (script.sourceUrl != null && existing.sourceUrl == script.sourceUrl) ||
+                    (hasCustomName && existing.name.equals(script.name, ignoreCase = true))
+            }
+            if (existingIndex >= 0) {
+                val existing = list[existingIndex]
+                existing.name = script.name
+                existing.description = script.description
+                existing.version = script.version
+                existing.author = script.author
+                existing.matchPatterns = script.matchPatterns
+                existing.excludePatterns = script.excludePatterns
+                existing.runAt = script.runAt
+                existing.lastUpdatedTime = System.currentTimeMillis()
+                if (script.sourceUrl != null) existing.sourceUrl = script.sourceUrl
+                saveScriptCode(context, existing.id, code)
+                saveScripts(context, list)
+                return existing
+            } else {
+                saveScriptCode(context, script.id, code)
+                list.add(script)
+                saveScripts(context, list)
+                return script
+            }
         }
+    }
+
+    private fun normalizeHttpsUrl(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        val lower = clean.lowercase(Locale.ROOT)
+        if (lower.startsWith("http://")) return null
+        val candidate = if (!lower.startsWith("https://")) {
+            if (lower.contains("://")) return null
+            "https://$clean"
+        } else {
+            clean
+        }
+        return try {
+            val url = URL(candidate)
+            if (url.protocol.equals("https", ignoreCase = true) && !url.host.isNullOrBlank()) {
+                url.toString()
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchHttpsScript(rawUrl: String): Result<Pair<String, String>> {
+        var currentUrl = normalizeHttpsUrl(rawUrl)
+            ?: return Result.failure(SecurityException("Only HTTPS URLs are allowed for userscripts"))
+        var redirects = 0
+        while (redirects <= MAX_REDIRECTS) {
+            val url = URL(currentUrl)
+            if (!url.protocol.equals("https", ignoreCase = true)) {
+                return Result.failure(SecurityException("Blocked non-HTTPS userscript redirect"))
+            }
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10000
+                    readTimeout = 15000
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "RenBrowser/1.0")
+                }
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == 307 || code == 308
+                ) {
+                    val loc = conn.getHeaderField("Location")
+                        ?: return Result.failure(Exception("Redirect without Location header"))
+                    val nextUrl = URL(url, loc).toString()
+                    if (!nextUrl.startsWith("https://", ignoreCase = true)) {
+                        return Result.failure(SecurityException("Blocked HTTPS-to-HTTP downgrade"))
+                    }
+                    currentUrl = nextUrl
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    return Result.failure(Exception("Server returned HTTP $code"))
+                }
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                    val sb = StringBuilder()
+                    val buf = CharArray(4096)
+                    while (true) {
+                        val read = reader.read(buf)
+                        if (read == -1) break
+                        if (sb.length + read > MAX_SCRIPT_CHARS) {
+                            return Result.failure(Exception("Script exceeds maximum allowed size (2 MB)"))
+                        }
+                        sb.append(buf, 0, read)
+                    }
+                    sb.toString()
+                }
+                return Result.success(currentUrl to body)
+            } catch (e: Exception) {
+                return Result.failure(e)
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return Result.failure(Exception("Too many redirects"))
     }
 
     fun updateScript(
@@ -280,27 +421,13 @@ object ScriptManager {
         }
 
         CoroutineScope(Dispatchers.IO).launch {
-            var conn: HttpURLConnection? = null
             var updated = false
             var message = ""
-            try {
-                val cleanUrl = source.trim()
-                val normalizedUrl = if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-                    "https://$cleanUrl"
-                } else {
-                    cleanUrl
-                }
-                val url = URL(normalizedUrl)
-                conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 10000
-                conn.readTimeout = 15000
-                conn.requestMethod = "GET"
-                conn.setRequestProperty("User-Agent", "RenBrowser/1.0")
-
-                if (conn.responseCode in 200..299) {
-                    val newCode = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                    if (newCode.isNotBlank()) {
-                        val parsed = parseScriptMetadata(newCode)
+            val result = fetchHttpsScript(source)
+            result.onSuccess { (_, newCode) ->
+                if (newCode.isNotBlank()) {
+                    val parsed = parseScriptMetadata(newCode)
+                    synchronized(scriptLock) {
                         val list = getScripts(context).toMutableList()
                         val idx = list.indexOfFirst { it.id == script.id }
                         if (idx >= 0) {
@@ -310,6 +437,7 @@ object ScriptManager {
                             target.version = parsed.version
                             target.author = parsed.author
                             target.matchPatterns = parsed.matchPatterns
+                            target.excludePatterns = parsed.excludePatterns
                             target.runAt = parsed.runAt
                             target.lastUpdatedTime = System.currentTimeMillis()
                             saveScripts(context, list)
@@ -317,17 +445,14 @@ object ScriptManager {
                             updated = true
                             message = "Updated \"${target.name}\" to v${target.version}"
                         }
-                    } else {
-                        message = "Downloaded script is empty"
                     }
                 } else {
-                    message = "Server returned HTTP ${conn.responseCode}"
+                    message = "Downloaded script is empty"
                 }
-            } catch (e: Exception) {
-                message = e.localizedMessage ?: "Failed to update script"
-            } finally {
-                conn?.disconnect()
+            }.onFailure { err ->
+                message = err.localizedMessage ?: "Failed to update script"
             }
+
             withContext(Dispatchers.Main) {
                 onComplete(updated, message)
             }
@@ -348,25 +473,10 @@ object ScriptManager {
             var updatedCount = 0
             for (script in scriptsWithSource) {
                 val source = script.sourceUrl ?: continue
-                var conn: HttpURLConnection? = null
-                try {
-                    val cleanUrl = source.trim()
-                    val normalizedUrl = if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-                        "https://$cleanUrl"
-                    } else {
-                        cleanUrl
-                    }
-                    val url = URL(normalizedUrl)
-                    conn = url.openConnection() as HttpURLConnection
-                    conn.connectTimeout = 10000
-                    conn.readTimeout = 15000
-                    conn.requestMethod = "GET"
-                    conn.setRequestProperty("User-Agent", "RenBrowser/1.0")
-
-                    if (conn.responseCode in 200..299) {
-                        val newCode = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                        if (newCode.isNotBlank()) {
-                            val parsed = parseScriptMetadata(newCode)
+                fetchHttpsScript(source).onSuccess { (_, newCode) ->
+                    if (newCode.isNotBlank()) {
+                        val parsed = parseScriptMetadata(newCode)
+                        synchronized(scriptLock) {
                             val list = getScripts(context).toMutableList()
                             val idx = list.indexOfFirst { it.id == script.id }
                             if (idx >= 0) {
@@ -376,6 +486,7 @@ object ScriptManager {
                                 target.version = parsed.version
                                 target.author = parsed.author
                                 target.matchPatterns = parsed.matchPatterns
+                                target.excludePatterns = parsed.excludePatterns
                                 target.runAt = parsed.runAt
                                 target.lastUpdatedTime = System.currentTimeMillis()
                                 saveScripts(context, list)
@@ -384,10 +495,6 @@ object ScriptManager {
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                } finally {
-                    conn?.disconnect()
                 }
             }
             withContext(Dispatchers.Main) {
@@ -403,31 +510,13 @@ object ScriptManager {
     ) {
         CoroutineScope(Dispatchers.IO).launch {
             var script: UserScript? = null
-            var conn: HttpURLConnection? = null
-            try {
-                val cleanUrl = urlString.trim()
-                val normalizedUrl = if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-                    "https://$cleanUrl"
-                } else {
-                    cleanUrl
-                }
-                val url = URL(normalizedUrl)
-                conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 10000
-                conn.readTimeout = 15000
-                conn.requestMethod = "GET"
-                conn.setRequestProperty("User-Agent", "RenBrowser/1.0")
-
-                if (conn.responseCode in 200..299) {
-                    val code = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            val normalizedInitial = normalizeHttpsUrl(urlString)
+            if (normalizedInitial != null) {
+                fetchHttpsScript(normalizedInitial).onSuccess { (_, code) ->
                     if (code.isNotBlank()) {
-                        script = addScript(context, code, normalizedUrl)
+                        script = addScript(context, code, normalizedInitial)
                     }
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            } finally {
-                conn?.disconnect()
             }
             withContext(Dispatchers.Main) {
                 onComplete(script)
@@ -435,46 +524,68 @@ object ScriptManager {
         }
     }
 
-    // Matches a URL against Greasemonkey/Tampermonkey pattern
+    /**
+     * Linear-time case-insensitive glob matcher supporting '*' and '?' without regex backtracking (ReDoS safe).
+     */
     fun matchesUrl(pattern: String, url: String): Boolean {
-        if (pattern == "*" || pattern == "*://*/*" || pattern == "<all_urls>") return true
+        val p = pattern.trim()
+        if (p == "*" || p == "*://*/*" || p == "<all_urls>") return true
+        if (p.isEmpty()) return false
 
-        try {
-            // Convert glob pattern to regular expression
-            val regex = buildString {
-                append("^")
-                var i = 0
-                while (i < pattern.length) {
-                    when (val c = pattern[i]) {
-                        '*' -> append(".*")
-                        '?' -> append(".")
-                        '.', '(', ')', '+', '|', '^', '$', '@', '%', '[', ']', '{', '}' -> {
-                            append("\\").append(c)
-                        }
-                        '\\' -> {
-                            if (i + 1 < pattern.length) {
-                                append("\\").append(pattern[i + 1])
-                                i++
-                            } else {
-                                append("\\\\")
-                            }
-                        }
-                        else -> append(c)
-                    }
-                    i++
+        val pl = p.lowercase(Locale.ROOT)
+        val ul = url.lowercase(Locale.ROOT)
+
+        var pi = 0
+        var ui = 0
+        var starIdx = -1
+        var matchIdx = 0
+
+        while (ui < ul.length) {
+            when {
+                pi < pl.length && (pl[pi] == ul[ui] || pl[pi] == '?') -> {
+                    pi++
+                    ui++
                 }
-                append("$")
+                pi < pl.length && pl[pi] == '*' -> {
+                    starIdx = pi
+                    matchIdx = ui
+                    pi++
+                }
+                starIdx != -1 -> {
+                    pi = starIdx + 1
+                    matchIdx++
+                    ui = matchIdx
+                }
+                else -> return false
             }
-            return Pattern.compile(regex, Pattern.CASE_INSENSITIVE).matcher(url).matches()
-        } catch (e: Exception) {
-            return url.contains(pattern.replace("*", ""), ignoreCase = true)
         }
+        while (pi < pl.length && pl[pi] == '*') {
+            pi++
+        }
+        return pi == pl.length
     }
 
     // Returns matching active scripts for the given URL and execution stage
-    fun getMatchingScripts(context: Context, url: String, stage: String): List<UserScript> {
+    fun getMatchingScripts(
+        context: Context,
+        url: String,
+        stage: String,
+        isIncognito: Boolean = false,
+        isSandbox: Boolean = false
+    ): List<UserScript> {
+        if (isIncognito || isSandbox) return emptyList()
         if (!isScriptsEnabled(context)) return emptyList()
-        if (url.startsWith("about:") || url.startsWith("chrome:") || url.startsWith("file:")) return emptyList()
+        val lower = url.trim().lowercase(Locale.ROOT)
+        if (lower.startsWith("about:") ||
+            lower.startsWith("chrome:") ||
+            lower.startsWith("file:") ||
+            lower.startsWith("content:") ||
+            lower.startsWith("data:") ||
+            lower.startsWith("blob:") ||
+            lower.startsWith("javascript:")
+        ) {
+            return emptyList()
+        }
 
         val allScripts = getScripts(context).filter { it.isEnabled }
         val matching = mutableListOf<UserScript>()
@@ -488,8 +599,13 @@ object ScriptManager {
             }
 
             if (stageMatch) {
+                val excluded = script.excludePatterns.any { pattern ->
+                    matchesUrl(pattern, url)
+                }
+                if (excluded) continue
+
                 val matches = script.matchPatterns.any { pattern ->
-                    matchesUrl(pattern.trim(), url)
+                    matchesUrl(pattern, url)
                 }
                 if (matches) {
                     matching.add(script)

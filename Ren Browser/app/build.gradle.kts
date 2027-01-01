@@ -14,13 +14,13 @@ android {
         applicationId = "com.tkno.ren"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.0-beta"
+        versionCode = 6
+        versionName = "0.2.0-beta"
         buildConfigField("boolean", "HAS_TOR", "false")
         buildConfigField("String", "EDITION_NAME", "\"standard\"")
     }
     base {
-        archivesName.set("ren-browser-v0.1.0-beta-standard")
+        archivesName.set("ren-browser-v0.2.0-beta-standard")
     }
     buildTypes {
         release {
@@ -33,8 +33,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
     buildFeatures {
         compose = true
@@ -46,14 +46,17 @@ android {
     }
 }
 
+kotlin {
+    jvmToolchain(21)
+}
+
 dependencies {
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
-    implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
 
-    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
@@ -64,5 +67,5 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
 }

@@ -21,7 +21,7 @@ object ReaderModeManager {
                 var author = (metaAuthor && (metaAuthor.content || metaAuthor.innerText)) || '';
                 author = author.trim();
 
-                var removeSelectors = 'script, style, noscript, iframe, nav, aside, footer, header, form, .ad, .ads, .advertisement, .social-share, .comments, .related-posts, .sidebar, .popup, [role="banner"], [role="navigation"], [role="complementary"]';
+                var removeSelectors = 'script, style, noscript, iframe, frame, frameset, object, embed, applet, svg, math, canvas, video, audio, source, track, base, meta, link, form, input, button, textarea, select, option, nav, aside, footer, header, .ad, .ads, .advertisement, .social-share, .comments, .related-posts, .sidebar, .popup, [role="banner"], [role="navigation"], [role="complementary"]';
                 
                 var candidates = document.querySelectorAll('article, main, [role="main"], .post-content, .entry-content, .article-body, .article-content, .story-body, .content, #content, #main-content');
                 var bestElement = null;
@@ -72,23 +72,76 @@ object ReaderModeManager {
                     }
                 }
 
-                var allElems = clone.querySelectorAll('*');
+                var allowedTags = {
+                    P:1, BR:1, HR:1, H1:1, H2:1, H3:1, H4:1, H5:1, H6:1,
+                    UL:1, OL:1, LI:1, DL:1, DT:1, DD:1,
+                    BLOCKQUOTE:1, PRE:1, CODE:1, EM:1, STRONG:1, B:1, I:1, U:1, S:1,
+                    SMALL:1, SUB:1, SUP:1, MARK:1, ABBR:1, CITE:1, Q:1, TIME:1,
+                    FIGURE:1, FIGCAPTION:1, IMG:1, PICTURE:1, A:1,
+                    TABLE:1, CAPTION:1, THEAD:1, TBODY:1, TFOOT:1, TR:1, TH:1, TD:1,
+                    DIV:1, SECTION:1, ARTICLE:1, MAIN:1, SPAN:1, DETAILS:1, SUMMARY:1
+                };
+                var isSafeUrl = function(rawUrl, allowDataImage) {
+                    if (!rawUrl) return false;
+                    var trimmed = rawUrl.trim().toLowerCase();
+                    if (trimmed.indexOf('http://') === 0 || trimmed.indexOf('https://') === 0) return true;
+                    if (allowDataImage && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return true;
+                    return false;
+                };
+                var allElems = Array.prototype.slice.call(clone.querySelectorAll('*'));
                 for (var m = 0; m < allElems.length; m++) {
                     var elem = allElems[m];
-                    elem.removeAttribute('style');
-                    elem.removeAttribute('onclick');
-                    elem.removeAttribute('onload');
-                    elem.removeAttribute('onerror');
-                    elem.removeAttribute('class');
-                    elem.removeAttribute('id');
-                    if (elem.tagName === 'IMG') {
-                        if (elem.dataset && elem.dataset.src) {
-                            elem.src = elem.dataset.src;
+                    if (!elem.parentNode) continue;
+                    var tag = (elem.tagName || '').toUpperCase();
+                    if (!allowedTags[tag]) {
+                        elem.parentNode.removeChild(elem);
+                        continue;
+                    }
+                    var attrs = Array.prototype.slice.call(elem.attributes || []);
+                    for (var a = 0; a < attrs.length; a++) {
+                        var attrName = attrs[a].name.toLowerCase();
+                        var keep = (tag === 'A' && (attrName === 'href' || attrName === 'title')) ||
+                                   (tag === 'IMG' && (attrName === 'src' || attrName === 'alt' || attrName === 'title' || attrName === 'data-src')) ||
+                                   ((tag === 'TH' || tag === 'TD') && (attrName === 'colspan' || attrName === 'rowspan')) ||
+                                   (attrName === 'dir');
+                        if (!keep || attrName.indexOf('on') === 0) {
+                            elem.removeAttribute(attrs[a].name);
                         }
-                        if (elem.src && !elem.src.startsWith('http') && !elem.src.startsWith('data:')) {
+                    }
+                    if (tag === 'A') {
+                        var rawHref = elem.getAttribute('href');
+                        if (rawHref) {
                             try {
-                                elem.src = new URL(elem.getAttribute('src'), window.location.href).href;
-                            } catch(e){}
+                                var resolvedHref = new URL(rawHref, window.location.href).href;
+                                if (isSafeUrl(resolvedHref, false)) {
+                                    elem.setAttribute('href', resolvedHref);
+                                    elem.setAttribute('rel', 'noopener noreferrer');
+                                } else {
+                                    elem.removeAttribute('href');
+                                }
+                            } catch(e) {
+                                elem.removeAttribute('href');
+                            }
+                        }
+                    }
+                    if (tag === 'IMG') {
+                        var ds = elem.getAttribute('data-src');
+                        if (ds) {
+                            elem.setAttribute('src', ds);
+                            elem.removeAttribute('data-src');
+                        }
+                        var rawSrc = elem.getAttribute('src');
+                        if (rawSrc) {
+                            try {
+                                var resolvedSrc = new URL(rawSrc, window.location.href).href;
+                                if (isSafeUrl(resolvedSrc, true)) {
+                                    elem.setAttribute('src', resolvedSrc);
+                                } else {
+                                    elem.removeAttribute('src');
+                                }
+                            } catch(e) {
+                                elem.removeAttribute('src');
+                            }
                         }
                     }
                 }
@@ -133,14 +186,46 @@ object ReaderModeManager {
         }
     }
 
+    internal fun escapeHtml(text: String): String {
+        return text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
+    }
+
+    internal fun sanitizeReaderHtml(html: String): String {
+        var clean = html
+        val dangerousBlocks = listOf("script", "style", "iframe", "frame", "frameset", "object", "embed", "applet", "svg", "math", "noscript", "base", "meta", "link", "form")
+        for (tag in dangerousBlocks) {
+            clean = clean.replace(Regex("(?is)<$tag\\b[^>]*>.*?</$tag\\s*>"), "")
+            clean = clean.replace(Regex("(?is)<$tag\\b[^>]*/?>"), "")
+        }
+        // Strip all inline event handlers (on*="...", on*='...', on*=unquoted) and srcdoc
+        clean = clean.replace(Regex("(?is)\\s+on[a-z0-9_-]+\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)"), "")
+        clean = clean.replace(Regex("(?is)\\s+srcdoc\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)"), "")
+        clean = clean.replace(Regex("(?is)\\s+formaction\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)"), "")
+        // Neutralize javascript:/vbscript:/data:text/html URIs in href/src/xlink:href
+        clean = clean.replace(Regex("(?is)(\\b(?:href|src|xlink:href)\\s*=\\s*[\"']?)\\s*(?:javascript|vbscript|data\\s*:\\s*(?!image/(?:png|jpeg|jpg|webp|gif);base64,))[^\"'\\s>]*"), "$1#")
+        // Ensure anchor tags carry rel="noopener noreferrer"
+        clean = clean.replace(Regex("(?is)<a\\b([^>]*)>")) { match ->
+            val attrs = match.groupValues[1]
+            val cleanedAttrs = attrs.replace(Regex("(?is)\\s+rel\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)"), "")
+            "<a$cleanedAttrs rel=\"noopener noreferrer\">"
+        }
+        return clean
+    }
+
     fun generateReaderHtml(
         article: ArticleData,
         isDark: Boolean
     ): String {
         val themeClass = if (isDark) "dark" else "light"
-        val title = article.title.ifBlank { "Article" }
-        val siteName = article.siteName
-        val author = article.author
+        val title = escapeHtml(article.title.ifBlank { "Article" })
+        val siteName = escapeHtml(article.siteName)
+        val author = escapeHtml(article.author)
+        val safeContent = sanitizeReaderHtml(article.contentHtml)
 
         val metaParts = mutableListOf<String>()
         if (siteName.isNotBlank()) metaParts.add("<span>$siteName</span>")
@@ -152,6 +237,7 @@ object ReaderModeManager {
         <html dir="auto">
         <head>
         <meta charset="UTF-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes">
         <title>$title</title>
         <style>
@@ -298,7 +384,7 @@ object ReaderModeManager {
               $metaHtml
             </div>
             <div class="reader-content">
-              ${article.contentHtml}
+              $safeContent
             </div>
           </div>
         </body>

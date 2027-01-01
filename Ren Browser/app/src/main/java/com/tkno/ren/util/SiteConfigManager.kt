@@ -162,12 +162,20 @@ object SiteConfigManager {
         getPrefs(context).edit().putString(KEY_SECURE_DNS_PROVIDER, providerName).apply()
     }
 
+    private fun sanitizeDohUrl(url: String): String {
+        val trimmed = url.trim()
+        return if (trimmed.startsWith("https://", ignoreCase = true)) trimmed else ""
+    }
+
     fun getCustomDnsUrl(context: Context): String {
         return getPrefs(context).getString(KEY_SECURE_DNS_CUSTOM_URL, "https://") ?: "https://"
     }
 
     fun setCustomDnsUrl(context: Context, url: String) {
-        getPrefs(context).edit().putString(KEY_SECURE_DNS_CUSTOM_URL, url).apply()
+        val sanitized = sanitizeDohUrl(url)
+        if (sanitized.isNotEmpty() || url.trim() == "https://") {
+            getPrefs(context).edit().putString(KEY_SECURE_DNS_CUSTOM_URL, url.trim()).apply()
+        }
     }
 
     fun getEffectiveDnsSummary(context: Context): String {
@@ -212,20 +220,31 @@ object SiteConfigManager {
             return cached.first
         }
 
+        var conn: HttpURLConnection? = null
         try {
             val separator = if (dohUrl.contains("?")) "&" else "?"
             val queryUrl = "${dohUrl}${separator}name=${Uri.encode(cleanHost)}&type=A"
 
             val url = URL(queryUrl)
-            val conn = url.openConnection() as HttpURLConnection
+            if (!url.protocol.equals("https", ignoreCase = true)) return emptyList()
+            conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = false
             conn.setRequestProperty("Accept", "application/dns-json")
             conn.connectTimeout = 4000
             conn.readTimeout = 4000
             conn.connect()
 
             if (conn.responseCode == 200) {
-                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                val responseText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val buf = CharArray(8192)
+                    val sb = StringBuilder()
+                    var read: Int
+                    while (reader.read(buf).also { read = it } != -1 && sb.length < 262_144) {
+                        sb.append(buf, 0, read)
+                    }
+                    sb.toString()
+                }
                 val json = JSONObject(responseText)
                 val answers = json.optJSONArray("Answer")
                 val ips = mutableListOf<String>()
@@ -244,7 +263,10 @@ object SiteConfigManager {
                     return ips
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
+        }
         return emptyList()
     }
 
@@ -471,17 +493,23 @@ object SiteConfigManager {
     // --- Runtime Enforcement & WebView Application ---
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun applyToWebView(context: Context, webView: WebView) {
+    fun applyToWebView(
+        context: Context,
+        webView: WebView,
+        isIncognito: Boolean = false,
+        isSandbox: Boolean = SandboxManager.isSandboxEnabled(context)
+    ) {
         val settings = webView.settings
         val isJs = isJavaScriptEnabled(context)
+        val blockPopups = isPopupsBlocked(context)
 
         settings.javaScriptEnabled = isJs
-        settings.javaScriptCanOpenWindowsAutomatically = true
+        settings.javaScriptCanOpenWindowsAutomatically = !blockPopups
         settings.setSupportMultipleWindows(true)
 
-        // Geolocation
+        // Geolocation (never enable in incognito or sandbox)
         val locPerm = getLocationPermission(context)
-        settings.setGeolocationEnabled(locPerm != "block")
+        settings.setGeolocationEnabled(!isIncognito && !isSandbox && locPerm != "block")
 
         // Media & Sound
         val soundOn = isSoundEnabled(context)
@@ -503,31 +531,140 @@ object SiteConfigManager {
 
     /**
      * Checks whether an URL targets the local private network or localhost.
-     * Used when local network access is blocked for security against internal port scanning / intranet pivoting.
+     * Handles IPv4 (including decimal, hex, octal, and shorthand), IPv6 (with brackets and IPv4-mapped),
+     * trailing dots, and local domain suffixes without performing blocking DNS lookups.
      */
     fun isLocalNetworkTarget(url: String): Boolean {
-        try {
-            val uri = Uri.parse(url)
-            val host = uri.host?.lowercase() ?: return false
-            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local") || host.endsWith(".lan")) {
+        val rawHost = try {
+            val uri = java.net.URI(url)
+            uri.host ?: extractHostFromAuthority(uri.rawAuthority) ?: extractHostFallback(url)
+        } catch (_: Exception) {
+            extractHostFallback(url)
+        } ?: try {
+            Uri.parse(url).host
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val host = rawHost
+            .trim()
+            .removePrefix("[")
+            .removeSuffix("]")
+            .trimEnd('.')
+            .lowercase(java.util.Locale.ROOT)
+        if (host.isEmpty()) return false
+
+        if (host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".lan") ||
+            host.endsWith(".internal") ||
+            host == "0.0.0.0" ||
+            host == "::" ||
+            host == "::1" ||
+            host == "0:0:0:0:0:0:0:1" ||
+            host == "0:0:0:0:0:0:0:0"
+        ) {
+            return true
+        }
+
+        // IPv6 private / link-local / unique-local / IPv4-mapped loopback or private
+        if (host.contains(":")) {
+            if (host.startsWith("fc") || host.startsWith("fd") ||
+                host.startsWith("fe8") || host.startsWith("fe9") ||
+                host.startsWith("fea") || host.startsWith("feb")
+            ) {
                 return true
             }
-            if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("169.254.")) {
-                return true
-            }
-            if (host.startsWith("172.")) {
-                val parts = host.split(".")
-                if (parts.size >= 2) {
-                    val second = parts[1].toIntOrNull()
-                    if (second != null && second in 16..31) {
-                        return true
+            val mappedPrefix = "::ffff:"
+            if (host.startsWith(mappedPrefix)) {
+                val mappedTail = host.substring(mappedPrefix.length)
+                if (isPrivateIpv4String(mappedTail)) return true
+                // Hex IPv4-mapped form e.g. ::ffff:7f00:1
+                val hexParts = mappedTail.split(":")
+                if (hexParts.size == 2) {
+                    val hi = hexParts[0].toIntOrNull(16)
+                    val lo = hexParts[1].toIntOrNull(16)
+                    if (hi != null && lo != null && hi in 0..0xFFFF && lo in 0..0xFFFF) {
+                        val a = (hi ushr 8) and 0xFF
+                        val b = hi and 0xFF
+                        return isPrivateIpv4Octets(a, b)
                     }
                 }
             }
-        } catch (e: Exception) {
-            // ignore
+            return false
         }
+
+        // Numeric IPv4 forms: dotted (decimal/octal/hex), shorthand (127.1), single integer (2130706433 / 0x7f000001)
+        val parsedIpv4 = parseIpv4Numeric(host)
+        if (parsedIpv4 != null) {
+            val a = ((parsedIpv4 ushr 24) and 0xFF).toInt()
+            val b = ((parsedIpv4 ushr 16) and 0xFF).toInt()
+            return isPrivateIpv4Octets(a, b)
+        }
+
         return false
+    }
+
+    private fun extractHostFromAuthority(rawAuthority: String?): String? {
+        if (rawAuthority.isNullOrBlank()) return null
+        val noUserInfo = rawAuthority.substringAfterLast('@').trim()
+        if (noUserInfo.isEmpty()) return null
+        return if (noUserInfo.startsWith("[")) {
+            val closeIdx = noUserInfo.indexOf(']')
+            if (closeIdx > 1) noUserInfo.substring(1, closeIdx) else null
+        } else {
+            noUserInfo.substringBefore(':').ifBlank { null }
+        }
+    }
+
+    private fun extractHostFallback(url: String): String? {
+        val trimmed = url.trim()
+        val afterScheme = if (trimmed.contains("://")) trimmed.substringAfter("://") else return null
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        return extractHostFromAuthority(authority)
+    }
+
+    private fun isPrivateIpv4String(ip: String): Boolean {
+        val parsed = parseIpv4Numeric(ip) ?: return false
+        val a = ((parsed ushr 24) and 0xFF).toInt()
+        val b = ((parsed ushr 16) and 0xFF).toInt()
+        return isPrivateIpv4Octets(a, b)
+    }
+
+    private fun isPrivateIpv4Octets(a: Int, b: Int): Boolean {
+        return a == 0 ||
+            a == 10 ||
+            a == 127 ||
+            (a == 100 && b in 64..127) || // Carrier-grade NAT
+            (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168)
+    }
+
+    private fun parseIpv4Numeric(host: String): Long? {
+        val parts = host.split(".")
+        if (parts.isEmpty() || parts.size > 4) return null
+        val values = LongArray(parts.size)
+        for (i in parts.indices) {
+            val p = parts[i]
+            if (p.isEmpty()) return null
+            val v = when {
+                p.startsWith("0x") -> p.substring(2).toLongOrNull(16)
+                p.length > 1 && p.startsWith("0") && p.all { it in '0'..'7' } -> p.toLongOrNull(8)
+                p.all { it in '0'..'9' } -> p.toLongOrNull(10)
+                else -> null
+            } ?: return null
+            if (v < 0) return null
+            values[i] = v
+        }
+        return when (values.size) {
+            1 -> if (values[0] <= 0xFFFFFFFFL) values[0] else null
+            2 -> if (values[0] <= 0xFFL && values[1] <= 0xFFFFFFL) (values[0] shl 24) or values[1] else null
+            3 -> if (values[0] <= 0xFFL && values[1] <= 0xFFL && values[2] <= 0xFFFFL) (values[0] shl 24) or (values[1] shl 16) or values[2] else null
+            4 -> if (values.all { it <= 0xFFL }) (values[0] shl 24) or (values[1] shl 16) or (values[2] shl 8) or values[3] else null
+            else -> null
+        }
     }
 
     /**
@@ -554,6 +691,7 @@ object SiteConfigManager {
         val blockSerial = getSerialPermission(context) == "block"
         val blockNfc = getNfcPermission(context) == "block"
         val blockKbLock = !isKeyboardLockAllowed(context)
+        val muteSound = !isSoundEnabled(context)
 
         val sb = StringBuilder()
         sb.append("(function() {\n")
@@ -583,6 +721,7 @@ object SiteConfigManager {
                 try {
                     if (navigator.usb) {
                         navigator.usb.requestDevice = () => Promise.reject(new DOMException('Access to WebUSB is blocked by Ren browser settings.', 'SecurityError'));
+                        navigator.usb.getDevices = () => Promise.resolve([]);
                     }
                 } catch(e) {}
             """.trimIndent()).append("\n")
@@ -593,6 +732,7 @@ object SiteConfigManager {
                 try {
                     if (navigator.serial) {
                         navigator.serial.requestPort = () => Promise.reject(new DOMException('Access to WebSerial is blocked by Ren browser settings.', 'SecurityError'));
+                        navigator.serial.getPorts = () => Promise.resolve([]);
                     }
                 } catch(e) {}
             """.trimIndent()).append("\n")
@@ -614,6 +754,29 @@ object SiteConfigManager {
                     if (navigator.keyboard && navigator.keyboard.lock) {
                         navigator.keyboard.lock = () => Promise.reject(new DOMException('Keyboard lock disabled by Ren browser settings.', 'SecurityError'));
                     }
+                } catch(e) {}
+            """.trimIndent()).append("\n")
+        }
+
+        if (muteSound) {
+            sb.append("""
+                try {
+                    var muteMedia = function() {
+                        var els = document.querySelectorAll('video, audio');
+                        for (var i = 0; i < els.length; i++) {
+                            els[i].muted = true;
+                        }
+                    };
+                    if (document.readyState === 'loading') {
+                        document.addEventListener('DOMContentLoaded', muteMedia, { once: true });
+                    } else {
+                        muteMedia();
+                    }
+                    document.addEventListener('play', function(e) {
+                        if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) {
+                            e.target.muted = true;
+                        }
+                    }, true);
                 } catch(e) {}
             """.trimIndent()).append("\n")
         }

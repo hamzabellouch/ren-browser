@@ -304,7 +304,9 @@ object UserAgentManager {
                     }
 
                     try {
+                        var vpTimer = null;
                         const vpObserver = new MutationObserver(function(mutations) {
+                            var found = false;
                             for (let i = 0; i < mutations.length; i++) {
                                 const added = mutations[i].addedNodes;
                                 for (let j = 0; j < added.length; j++) {
@@ -312,12 +314,18 @@ object UserAgentManager {
                                     if (node.nodeName === 'META' && (node.getAttribute('name') || '').toLowerCase() === 'viewport') {
                                         if (node.getAttribute('content') !== targetViewport) {
                                             node.setAttribute('content', targetViewport);
+                                            found = true;
                                         }
                                     }
                                 }
                             }
+                            if (found) {
+                                clearTimeout(vpTimer);
+                                vpTimer = setTimeout(enforceDesktopViewport, 200);
+                            }
                         });
                         vpObserver.observe(document.documentElement || document, { childList: true, subtree: true });
+                        setTimeout(function() { try { vpObserver.disconnect(); } catch(e) {} }, 10000);
                     } catch(e) {}
 
                     // 6. Spoof window.chrome and chrome APIs

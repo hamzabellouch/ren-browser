@@ -2,6 +2,7 @@ package com.tkno.ren.ui
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -42,12 +43,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -367,12 +370,15 @@ fun FloatingBottomBar(
     onTabLongClick: ((Int) -> Unit)? = null,
     isVisible: Boolean = true,
     isIncognito: Boolean = false,
+    isBrowsing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val prefs = remember { context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE) }
     var hideLabels by remember { mutableStateOf(prefs.getBoolean("hide_navigation_labels", false)) }
     var useClassicTaskbar by remember { mutableStateOf(prefs.getBoolean("use_classic_taskbar", false)) }
+    var landscapeSingleRow by remember { mutableStateOf(prefs.getBoolean("landscape_single_row_taskbar", false)) }
 
     val profilePrefs = remember { context.getSharedPreferences("ren_profile_prefs", Context.MODE_PRIVATE) }
     var avatarPath by remember { mutableStateOf(profilePrefs.getString("profile_avatar_path", "") ?: "") }
@@ -383,6 +389,8 @@ fun FloatingBottomBar(
                 hideLabels = p.getBoolean("hide_navigation_labels", false)
             } else if (key == "use_classic_taskbar") {
                 useClassicTaskbar = p.getBoolean("use_classic_taskbar", false)
+            } else if (key == "landscape_single_row_taskbar") {
+                landscapeSingleRow = p.getBoolean("landscape_single_row_taskbar", false)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -403,12 +411,26 @@ fun FloatingBottomBar(
         }
     }
 
-    val avatarBitmap = remember(avatarPath) {
-        if (avatarPath.isNotEmpty()) {
-            val file = java.io.File(avatarPath)
-            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
-        } else {
-            null
+    var avatarBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(avatarPath) {
+        avatarBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (avatarPath.isNotEmpty()) {
+                val file = java.io.File(avatarPath)
+                if (file.exists()) {
+                    runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
+                            sample *= 2
+                        }
+                        BitmapFactory.decodeFile(
+                            file.absolutePath,
+                            BitmapFactory.Options().apply { inSampleSize = sample }
+                        )
+                    }.getOrNull()
+                } else null
+            } else null
         }
     }
 
@@ -422,6 +444,12 @@ fun FloatingBottomBar(
         return
     }
 
+    val isLandscapeSingleRow = landscapeSingleRow &&
+        isBrowsing &&
+        configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val compactDockWidth = if (hideLabels) 192.dp else 232.dp
+    val dockHeight = if (isLandscapeSingleRow) 50.dp else if (hideLabels) 54.dp else 64.dp
+
     val offsetY = lerp(90.dp, 0.dp, animProgress)
     val alpha = animProgress.coerceIn(0f, 1f)
 
@@ -434,18 +462,18 @@ fun FloatingBottomBar(
                     .offset(y = offsetY)
                     .alpha(alpha)
                     .padding(
-                        bottom = if (useClassicTaskbar) 0.dp else 16.dp,
-                        start = if (useClassicTaskbar) 0.dp else 22.dp,
-                        end = if (useClassicTaskbar) 0.dp else 22.dp
+                        bottom = if (isLandscapeSingleRow) 10.dp else if (useClassicTaskbar) 0.dp else 16.dp,
+                        start = if (isLandscapeSingleRow) 0.dp else if (useClassicTaskbar) 0.dp else 22.dp,
+                        end = if (isLandscapeSingleRow) 12.dp else if (useClassicTaskbar) 0.dp else 22.dp
                     ),
-            contentAlignment = Alignment.Center,
+            contentAlignment = if (isLandscapeSingleRow) Alignment.BottomEnd else Alignment.Center,
         ) {
             // Pill Navigation Bar Dock / Classic Taskbar
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                shape = if (useClassicTaskbar) RoundedCornerShape(0.dp) else RoundedCornerShape(percent = 50),
-                shadowElevation = if (useClassicTaskbar) 4.dp else 10.dp,
-                modifier = Modifier.height(if (hideLabels) 54.dp else 64.dp).fillMaxWidth(),
+                shape = if (!isLandscapeSingleRow && useClassicTaskbar) RoundedCornerShape(0.dp) else RoundedCornerShape(percent = 50),
+                shadowElevation = if (!isLandscapeSingleRow && useClassicTaskbar) 4.dp else 10.dp,
+                modifier = (if (isLandscapeSingleRow) Modifier.width(compactDockWidth) else Modifier.fillMaxWidth()).height(dockHeight),
             ) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     BoxWithConstraints(
@@ -475,7 +503,7 @@ fun FloatingBottomBar(
                                 .width(slotWidth)
                                 .fillMaxHeight()
                                 .padding(vertical = barPadding)
-                                .clip(if (useClassicTaskbar) RoundedCornerShape(12.dp) else RoundedCornerShape(percent = 50))
+                                .clip(if (!isLandscapeSingleRow && useClassicTaskbar) RoundedCornerShape(12.dp) else RoundedCornerShape(percent = 50))
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
                         )
 
@@ -542,6 +570,7 @@ fun FloatingBottomBar(
                                         verticalArrangement = Arrangement.Center,
                                         modifier = Modifier.padding(horizontal = 4.dp),
                                     ) {
+                                        val currentAvatar = avatarBitmap
                                         if (index == 0 && isIncognito) {
                                             Icon(
                                                 painter = painterResource(id = R.drawable.ic_incognito_glasses),
@@ -549,9 +578,9 @@ fun FloatingBottomBar(
                                                 tint = iconTint,
                                                 modifier = Modifier.size(22.dp),
                                             )
-                                        } else if (index == 2 && avatarBitmap != null) {
+                                        } else if (index == 2 && currentAvatar != null) {
                                             Image(
-                                                bitmap = avatarBitmap.asImageBitmap(),
+                                                bitmap = currentAvatar.asImageBitmap(),
                                                 contentDescription = label,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
@@ -569,13 +598,15 @@ fun FloatingBottomBar(
                                         if (!hideLabels) {
                                             Text(
                                                 text = label,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 style =
                                                     MaterialTheme.typography.labelSmall.copy(
                                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                                        fontSize = 11.sp,
+                                                        fontSize = if (isLandscapeSingleRow) 9.5.sp else 11.sp,
                                                     ),
                                                 color = textColor,
-                                                modifier = Modifier.padding(top = 2.dp),
+                                                modifier = Modifier.padding(top = if (isLandscapeSingleRow) 1.dp else 2.dp),
                                             )
                                         }
                                     }

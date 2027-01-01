@@ -44,8 +44,32 @@ object HistoryManager {
         return list.sortedByDescending { it.timestamp }
     }
 
+    private fun normalizeUrlForDedup(url: String): String {
+        return try {
+            val uri = java.net.URI(url.trim())
+            val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: ""
+            val host = uri.host?.lowercase(java.util.Locale.ROOT) ?: ""
+            val port = if (uri.port != -1) ":${uri.port}" else ""
+            val path = uri.rawPath ?: ""
+            val query = if (uri.rawQuery != null) "?${uri.rawQuery}" else ""
+            val fragment = if (uri.rawFragment != null) "#${uri.rawFragment}" else ""
+            if (scheme.isNotEmpty() && host.isNotEmpty()) "$scheme://$host$port$path$query$fragment" else url.trim()
+        } catch (_: Exception) {
+            url.trim()
+        }
+    }
+
+    private fun isRecordableUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(java.util.Locale.ROOT)
+        return lower.isNotEmpty() &&
+            lower != "about:blank" &&
+            !lower.startsWith("javascript:") &&
+            !lower.startsWith("data:") &&
+            !lower.startsWith("blob:")
+    }
+
     fun addHistory(context: Context, title: String, url: String) {
-        if (url.isBlank() || url == "about:blank") return
+        if (!isRecordableUrl(url)) return
 
         val displayTitle = if (title.isBlank() || title == "Blank page") {
             try {
@@ -59,9 +83,10 @@ object HistoryManager {
         }
 
         val currentList = getHistory(context).toMutableList()
+        val normalizedTarget = normalizeUrlForDedup(url)
 
-        // Remove duplicates of same URL if visited recently, so it moves to top
-        currentList.removeAll { it.url.equals(url, ignoreCase = true) }
+        // Remove duplicates of same URL (scheme+host case-insensitive, path/query case-sensitive)
+        currentList.removeAll { normalizeUrlForDedup(it.url) == normalizedTarget }
 
         currentList.add(0, HistoryItem(
             id = UUID.randomUUID().toString(),
@@ -100,7 +125,7 @@ object HistoryManager {
 
     @Synchronized
     fun addIncognitoHistory(title: String, url: String) {
-        if (url.isBlank() || url == "about:blank") return
+        if (!isRecordableUrl(url)) return
 
         val displayTitle = if (title.isBlank() || title == "Blank page" || title == "Incognito") {
             try {
@@ -113,7 +138,8 @@ object HistoryManager {
             title
         }
 
-        incognitoHistoryList.removeAll { it.url.equals(url, ignoreCase = true) }
+        val normalizedTarget = normalizeUrlForDedup(url)
+        incognitoHistoryList.removeAll { normalizeUrlForDedup(it.url) == normalizedTarget }
         incognitoHistoryList.add(0, HistoryItem(
             id = UUID.randomUUID().toString(),
             title = displayTitle,

@@ -116,17 +116,42 @@ object SearchEngineManager {
         getPrefs(context).edit().putString(KEY_SELECTED_ENGINE_ID, engineId).apply()
     }
 
-    fun setCustomSearchEngine(context: Context, name: String, searchUrl: String) {
-        val finalUrl = if (!searchUrl.startsWith("http://") && !searchUrl.startsWith("https://")) {
-            "https://$searchUrl"
+    fun isValidSearchEngineUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase(java.util.Locale.ROOT)
+        if (lower.contains("://") && !lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return false
+        }
+        val dangerousSchemes = listOf("javascript:", "data:", "file:", "content:", "vbscript:", "about:", "blob:")
+        if (dangerousSchemes.any { lower.startsWith(it) }) return false
+        val candidate = if (!lower.startsWith("http://") && !lower.startsWith("https://")) "https://$trimmed" else trimmed
+        return try {
+            val uri = java.net.URI(candidate)
+            (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) && !uri.host.isNullOrBlank()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setCustomSearchEngine(context: Context, name: String, searchUrl: String): Boolean {
+        val trimmedName = name.trim()
+        val trimmedUrl = searchUrl.trim()
+        if (trimmedName.isEmpty() || !isValidSearchEngineUrl(trimmedUrl)) {
+            return false
+        }
+        val lower = trimmedUrl.lowercase(java.util.Locale.ROOT)
+        val finalUrl = if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            "https://$trimmedUrl"
         } else {
-            searchUrl
+            trimmedUrl
         }
         getPrefs(context).edit()
-            .putString(KEY_CUSTOM_ENGINE_NAME, name.trim())
-            .putString(KEY_CUSTOM_ENGINE_URL, finalUrl.trim())
+            .putString(KEY_CUSTOM_ENGINE_NAME, trimmedName)
+            .putString(KEY_CUSTOM_ENGINE_URL, finalUrl)
             .putString(KEY_SELECTED_ENGINE_ID, "custom")
             .apply()
+        return true
     }
 
     fun buildSearchUrl(context: Context, query: String): String {

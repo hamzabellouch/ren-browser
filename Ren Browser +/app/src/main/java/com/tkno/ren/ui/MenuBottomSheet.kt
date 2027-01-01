@@ -35,9 +35,11 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import com.tkno.ren.rentor.RenTorManager
 import com.tkno.ren.util.AdBlockManager
 import com.tkno.ren.util.SandboxManager
 import com.tkno.ren.util.ScriptManager
+import com.tkno.ren.util.ToastUtil
 import com.tkno.ren.util.TorManager
 import com.tkno.ren.util.TranslationManager
 import com.tkno.ren.util.UserAgentManager
@@ -59,7 +61,7 @@ class MenuBottomSheet(
     private val onToggleAdBlock: ((Boolean) -> Unit)? = null,
     private val onOpenTorSettings: (() -> Unit)? = null,
     private val onToggleTor: ((Boolean) -> Unit)? = null,
-    private var isTorActive: Boolean = BuildConfig.HAS_TOR && TorManager.isTorEnabled(context),
+    private var isTorActive: Boolean = BuildConfig.HAS_TOR && RenTorManager.isTrafficLockedToTor(context),
     private val onToggleIncognito: (() -> Unit)? = null,
     private val isIncognitoActive: Boolean = false,
     private val isDesktopSiteActive: Boolean = false,
@@ -84,6 +86,8 @@ class MenuBottomSheet(
     private val onAddToHomeScreen: (() -> Unit)? = null,
     private val onOpenWith: (() -> Unit)? = null,
     private val onTextSizeChanged: ((Int) -> Unit)? = null,
+    private val onPageZoomChanged: ((Int) -> Unit)? = null,
+    private val activeTranslateLang: String? = null,
     private val onTranslatePage: ((String) -> Unit)? = null,
     private val onRestoreOriginalPage: (() -> Unit)? = null
 ) : Dialog(context) {
@@ -101,6 +105,7 @@ class MenuBottomSheet(
 
     private val isNightModeActive: Boolean
         get() {
+            if (isIncognitoActive) return true
             val prefs = context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE)
             val darkThemePref = prefs.getInt("dark_theme", 0)
             val isSystemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -120,15 +125,14 @@ class MenuBottomSheet(
             add("menu")
             add("ad_blocking")
             if (BuildConfig.HAS_TOR) add("tor_network")
-            addAll(
-                listOf(
-                    "extensions", "sandbox",
-                    "clear_data", "exit", "share", "scripts", "add_favorite", "downloads",
-                    "user_agent", "find_in_page", "translate", "desktop_site", "night_mode",
-                    "save", "qr_code", "add_to_home", "orientation", "text_size",
-                    "customize_menu", "site_config", "reader_mode", "print", "open_with"
-                )
-            )
+            add("extensions")
+            add("sandbox")
+            addAll(listOf(
+                "clear_data", "exit", "share", "scripts", "add_favorite", "downloads",
+                "user_agent", "find_in_page", "translate", "desktop_site", "night_mode",
+                "save", "qr_code", "add_to_home", "orientation", "text_size", "page_zoom",
+                "customize_menu", "site_config", "reader_mode", "print", "open_with"
+            ))
         }
 
         fun getSavedMenuOrder(context: Context): List<String> {
@@ -142,7 +146,16 @@ class MenuBottomSheet(
                 }
                 for (item in DEFAULT_MENU_ORDER) {
                     if (!list.contains(item)) {
-                        list.add(item)
+                        if (item == "page_zoom") {
+                            val textIdx = list.indexOf("text_size")
+                            if (textIdx >= 0) {
+                                list.add(textIdx + 1, item)
+                            } else {
+                                list.add(item)
+                            }
+                        } else {
+                            list.add(item)
+                        }
                     }
                 }
                 list
@@ -164,7 +177,7 @@ class MenuBottomSheet(
             put("menu", BrowserMenuItem("menu", "Menu", R.drawable.ic_menu, isTogglable = false))
             put("ad_blocking", BrowserMenuItem("ad_blocking", "Ad blocking", R.drawable.ic_ad_blocking, isSelected = isAdBlockActive))
             if (BuildConfig.HAS_TOR) {
-                put("tor_network", BrowserMenuItem("tor_network", "Tor network", R.drawable.ic_tor_network, isSelected = isTorActive, isEnabled = true))
+                put("tor_network", BrowserMenuItem("tor_network", "Tor\nnetwork", R.drawable.ic_tor_network, isSelected = isTorActive, isEnabled = true))
             }
             put("extensions", BrowserMenuItem("extensions", "Extensions", R.drawable.ic_extension, isTogglable = false, isEnabled = false))
             put("sandbox", BrowserMenuItem("sandbox", "Sandbox", R.drawable.ic_sandbox, isSelected = isSandboxActive))
@@ -176,16 +189,17 @@ class MenuBottomSheet(
             put("downloads", BrowserMenuItem("downloads", "Downloads", R.drawable.ic_downloads))
             put("user_agent", BrowserMenuItem("user_agent", "User-agent", R.drawable.ic_user_agent, isSelected = isUaActive))
             put("find_in_page", BrowserMenuItem("find_in_page", "Find in\npage", R.drawable.ic_find_in_page))
-            put("translate", BrowserMenuItem("translate", "Translate", R.drawable.ic_translate))
+            put("translate", BrowserMenuItem("translate", "Translate", R.drawable.ic_translate, isSelected = !activeTranslateLang.isNullOrBlank()))
             put("desktop_site", BrowserMenuItem("desktop_site", "Desktop\nsite", R.drawable.ic_desktop_site, isSelected = isDesktopSiteActive))
             put("night_mode", BrowserMenuItem("night_mode", "Night mode", R.drawable.ic_night_mode, isSelected = isNightModeActive))
             put("save", BrowserMenuItem("save", "Save Page", R.drawable.ic_save))
             put("qr_code", BrowserMenuItem("qr_code", "QR Code", R.drawable.ic_scan_qr_code))
-            put("add_to_home", BrowserMenuItem("add_to_home", "Add to\nhome scre...", R.drawable.ic_add_to_home))
+            put("add_to_home", BrowserMenuItem("add_to_home", "Add to\nhome", R.drawable.ic_add_to_home))
             put("orientation", BrowserMenuItem("orientation", "Orientation", R.drawable.ic_orientation, isSelected = isOrientationActive))
             put("text_size", BrowserMenuItem("text_size", "Text size", R.drawable.ic_text_size))
+            put("page_zoom", BrowserMenuItem("page_zoom", "Page zoom", R.drawable.ic_page_zoom))
             put("customize_menu", BrowserMenuItem("customize_menu", "Customize\noptions", R.drawable.ic_customize_menu))
-            put("site_config", BrowserMenuItem("site_config", "Site configu\nration", R.drawable.ic_site_config))
+            put("site_config", BrowserMenuItem("site_config", "Site\nsettings", R.drawable.ic_site_config))
             put("reader_mode", BrowserMenuItem("reader_mode", "Reader\nmode", R.drawable.ic_reader_mode, isSelected = isReaderModeActive))
             put("print", BrowserMenuItem("print", "Print/PDF", R.drawable.ic_print))
             put("open_with", BrowserMenuItem("open_with", "Open with", R.drawable.ic_open_with))
@@ -211,9 +225,11 @@ class MenuBottomSheet(
         val prefs = context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE)
         val useClassicTaskbar = prefs.getBoolean("use_classic_taskbar", false)
         val hideLabels = prefs.getBoolean("hide_navigation_labels", false)
+        val landscapeSingleRow = prefs.getBoolean("landscape_single_row_taskbar", false)
+        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-        val taskbarHeight = if (hideLabels) dp(54) else dp(64)
-        val taskbarBottomMargin = if (useClassicTaskbar) 0 else dp(16)
+        val taskbarHeight = if (landscapeSingleRow && isLandscape) dp(50) else if (hideLabels) dp(54) else dp(64)
+        val taskbarBottomMargin = if (landscapeSingleRow && isLandscape) dp(10) else if (useClassicTaskbar) 0 else dp(16)
         val gap = dp(10)
         val baseBottomOffset = taskbarBottomMargin + taskbarHeight + gap
         val sidePad = if (useClassicTaskbar) dp(12) else dp(22)
@@ -599,7 +615,7 @@ class MenuBottomSheet(
                 currentCustomItems.clear()
                 currentCustomItems.addAll(getSortedMenuItems(useDefaultOrder = true))
                 adapter.notifyDataSetChanged()
-                Toast.makeText(context, "Order reset to default", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, "Order reset to default", Toast.LENGTH_SHORT)
             }
         }
         bottomBarLayout.addView(resetButton)
@@ -625,7 +641,7 @@ class MenuBottomSheet(
             setOnClickListener {
                 val order = currentCustomItems.map { it.id }
                 saveMenuOrder(context, order)
-                Toast.makeText(context, "Options order updated", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, "Options order updated", Toast.LENGTH_SHORT)
                 showNormalMenuView()
             }
         }
@@ -825,6 +841,188 @@ class MenuBottomSheet(
         cardView.addView(buttonsRow)
     }
 
+    private fun showPageZoomView() {
+        cardView.removeAllViews()
+        cardView.setPadding(dp(18), dp(18), dp(18), dp(18))
+
+        val colorScheme = ThemeManager.getColorScheme(context)
+        val onSurfaceColor = colorScheme.onSurface.toArgb()
+        val onSurfaceVariantColor = colorScheme.onSurfaceVariant.toArgb()
+        val primaryColor = colorScheme.primary.toArgb()
+        val primaryContainerColor = colorScheme.primaryContainer.toArgb()
+        val onPrimaryContainerColor = colorScheme.onPrimaryContainer.toArgb()
+        val surfaceContainerHighestColor = colorScheme.surfaceContainerHighest.toArgb()
+
+        val prefs = context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE)
+        var currentZoom = prefs.getInt("web_page_zoom", 100).coerceIn(50, 300)
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(20)
+            }
+        }
+
+        val backBtn = ImageView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            setImageResource(R.drawable.ic_chevron_left)
+            setColorFilter(onSurfaceColor)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            val outValue = TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, outValue, true)
+            setBackgroundResource(outValue.resourceId)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                showNormalMenuView()
+            }
+        }
+        headerRow.addView(backBtn)
+
+        val titleView = TextView(context).apply {
+            text = "Page zoom"
+            textSize = 18f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(onSurfaceColor)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginStart = dp(8)
+            }
+        }
+        headerRow.addView(titleView)
+
+        val badgeView = TextView(context).apply {
+            text = "$currentZoom%"
+            textSize = 13.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(onPrimaryContainerColor)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(14f)
+                setColor(primaryContainerColor)
+            }
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        headerRow.addView(badgeView)
+        cardView.addView(headerRow)
+
+        val sliderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(16)
+            }
+        }
+
+        val minusLabel = TextView(context).apply {
+            text = "−"
+            textSize = 18f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(onSurfaceVariantColor)
+            setPadding(dp(6), 0, dp(8), 0)
+        }
+        sliderRow.addView(minusLabel)
+
+        val seekBar = android.widget.SeekBar(context).apply {
+            max = 250 // 0 = 50%, 250 = 300%
+            progress = currentZoom - 50
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            val thumbColorStateList = android.content.res.ColorStateList.valueOf(primaryColor)
+            thumbTintList = thumbColorStateList
+            progressTintList = thumbColorStateList
+        }
+        sliderRow.addView(seekBar)
+
+        val plusLabel = TextView(context).apply {
+            text = "+"
+            textSize = 18f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(onSurfaceVariantColor)
+            setPadding(dp(8), 0, dp(6), 0)
+        }
+        sliderRow.addView(plusLabel)
+        cardView.addView(sliderRow)
+
+        fun updatePageZoom(zoom: Int) {
+            currentZoom = zoom.coerceIn(50, 300)
+            badgeView.text = "$currentZoom%"
+            seekBar.progress = currentZoom - 50
+            prefs.edit().putInt("web_page_zoom", currentZoom).apply()
+            onPageZoomChanged?.invoke(currentZoom)
+        }
+
+        seekBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val z = (progress + 50).coerceIn(50, 300)
+                    currentZoom = z
+                    badgeView.text = "$currentZoom%"
+                    prefs.edit().putInt("web_page_zoom", currentZoom).apply()
+                    onPageZoomChanged?.invoke(currentZoom)
+                }
+            }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+        })
+
+        val buttonsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(4)
+            }
+        }
+
+        fun createChipButton(label: String, onClick: () -> Unit): TextView {
+            return TextView(context).apply {
+                text = label
+                textSize = 13f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(onSurfaceColor)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpF(16f)
+                    setColor(surfaceContainerHighestColor)
+                }
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply {
+                    setMargins(dp(4), 0, dp(4), 0)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+        }
+
+        buttonsRow.addView(createChipButton("-10%") { updatePageZoom(currentZoom - 10) })
+        buttonsRow.addView(createChipButton("100%") { updatePageZoom(100) })
+        buttonsRow.addView(createChipButton("+10%") { updatePageZoom(currentZoom + 10) })
+        cardView.addView(buttonsRow)
+    }
+
     private fun showTranslateView() {
         cardView.removeAllViews()
         cardView.setPadding(dp(20), dp(16), dp(20), dp(16))
@@ -840,7 +1038,7 @@ class MenuBottomSheet(
         val surfaceContainerColor = colorScheme.surfaceContainer.toArgb()
         val outlineColor = colorScheme.outlineVariant.copy(alpha = 0.5f).toArgb()
 
-        var selectedLang: String? = null
+        var selectedLang: String? = activeTranslateLang
 
         // 1. Header (Back button, Title, Show Original Button)
         val headerRow = LinearLayout(context).apply {
@@ -891,19 +1089,42 @@ class MenuBottomSheet(
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(onSurfaceColor)
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
+            includeFontPadding = false
+            val btnHeight = dp(32)
+            val pillBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = btnHeight / 2f
                 setColor(surfaceContainerHighestColor)
-                setStroke(dp(1), outlineColor)
+                setStroke(dpF(1f).toInt().coerceAtLeast(1), outlineColor)
             }
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            val rippleMask = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = btnHeight / 2f
+                setColor(Color.WHITE)
+            }
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((primaryColor and 0x00FFFFFF) or 0x33000000),
+                pillBg,
+                rippleMask
+            )
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    val r = (minOf(view.width, view.height) / 2f).coerceAtLeast(0f)
+                    outline.setRoundRect(0, 0, view.width, view.height, r)
+                }
+            }
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                btnHeight
+            )
+            setPadding(dp(14), 0, dp(14), 0)
             isClickable = true
             isFocusable = true
             setOnClickListener {
                 selectedLang = null
                 onRestoreOriginalPage?.invoke()
-                Toast.makeText(context, "Original page restored", Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, "Original page restored", Toast.LENGTH_SHORT)
                 dismiss()
             }
         }
@@ -915,9 +1136,11 @@ class MenuBottomSheet(
         val scrollView = android.widget.ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(240)
+                dp(250)
             )
             isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(0, dp(2), 0, dp(2))
         }
 
         val gridLayout = GridLayout(context).apply {
@@ -926,7 +1149,13 @@ class MenuBottomSheet(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            setPadding(dp(2), dp(2), dp(2), dp(2))
         }
+
+        val capsuleHeightPx = dp(44)
+        val capsuleCornerRadius = capsuleHeightPx / 2f
+        val selectedStrokePx = Math.round(dpF(1.75f)).coerceAtLeast(2)
+        val normalStrokePx = Math.round(dpF(1f)).coerceAtLeast(1)
 
         fun populateGrid() {
             gridLayout.removeAllViews()
@@ -937,18 +1166,39 @@ class MenuBottomSheet(
                     textSize = 13.5f
                     typeface = if (isSelected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
                     gravity = Gravity.CENTER
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    includeFontPadding = false
                     setTextColor(if (isSelected) onPrimaryContainerColor else onSurfaceColor)
-                    background = GradientDrawable().apply {
+                    val pillBg = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(20).toFloat()
+                        cornerRadius = capsuleCornerRadius
                         setColor(if (isSelected) primaryContainerColor else surfaceContainerColor)
                         if (isSelected) {
-                            setStroke(dp(1.5f.toInt()).coerceAtLeast(2), primaryColor)
+                            setStroke(selectedStrokePx, primaryColor)
                         } else {
-                            setStroke(dp(1), outlineColor)
+                            setStroke(normalStrokePx, outlineColor)
                         }
                     }
-                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    val rippleMask = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = capsuleCornerRadius
+                        setColor(Color.WHITE)
+                    }
+                    background = android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf((primaryColor and 0x00FFFFFF) or 0x33000000),
+                        pillBg,
+                        rippleMask
+                    )
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: android.graphics.Outline) {
+                            val r = (minOf(view.width, view.height) / 2f).coerceAtLeast(0f)
+                            outline.setRoundRect(0, 0, view.width, view.height, r)
+                        }
+                    }
+                    clipToOutline = true
+                    elevation = if (isSelected) dpF(2f) else 0f
+                    setPadding(dp(12), 0, dp(12), 0)
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
@@ -956,17 +1206,17 @@ class MenuBottomSheet(
                         populateGrid()
                         onTranslatePage?.invoke(lang.code)
                         val rtlNote = if (lang.isRtl) " (RTL)" else ""
-                        Toast.makeText(context, "Translating to ${lang.nativeName}$rtlNote...", Toast.LENGTH_SHORT).show()
+                        ToastUtil.show(context, "Translating to ${lang.nativeName}$rtlNote...", Toast.LENGTH_SHORT)
                         dismiss()
                     }
                 }
 
                 val params = GridLayout.LayoutParams().apply {
                     width = 0
-                    height = dp(44)
+                    height = capsuleHeightPx
                     columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
                     rowSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                    setMargins(dp(5), dp(5), dp(5), dp(5))
                 }
                 gridLayout.addView(capsule, params)
             }
@@ -1045,21 +1295,15 @@ class MenuBottomSheet(
                 item.isSelected = newEnabled
                 ScriptManager.setScriptsEnabled(context, newEnabled)
                 val msg = if (newEnabled) "Scripts enabled" else "Scripts disabled"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
                 onToggleScripts?.invoke(newEnabled)
             }
             "sandbox" -> {
                 val newEnabled = !item.isSelected
                 item.isSelected = newEnabled
-                SandboxManager.setSandboxEnabled(context, newEnabled) {
-                    val msg = if (newEnabled) {
-                        context.getString(R.string.sandbox_enabled_msg)
-                    } else {
-                        context.getString(R.string.sandbox_disabled_msg)
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    onToggleSandbox?.invoke(newEnabled)
-                }
+                dismiss()
+                // Delegate sandbox toggle to MainActivity so live WebViews are destroyed before purging profile data
+                onToggleSandbox?.invoke(newEnabled)
             }
             "downloads" -> {
                 dismiss()
@@ -1089,6 +1333,14 @@ class MenuBottomSheet(
                 dismiss()
                 onToggleReaderMode?.invoke()
             }
+            "ad_blocking" -> {
+                val newEnabled = !item.isSelected
+                item.isSelected = newEnabled
+                AdBlockManager.setAdBlockEnabled(context, newEnabled)
+                val msg = if (newEnabled) "Ad blocking enabled" else "Ad blocking disabled"
+                ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
+                onToggleAdBlock?.invoke(newEnabled)
+            }
             "tor_network" -> {
                 if (!BuildConfig.HAS_TOR || !item.isEnabled) return
                 val willEnable = !item.isSelected
@@ -1096,7 +1348,7 @@ class MenuBottomSheet(
                 isTorActive = willEnable
                 if (willEnable) {
                     normalMenuAdapter?.notifyDataSetChanged()
-                    Toast.makeText(context, context.getString(R.string.tor_connecting), Toast.LENGTH_SHORT).show()
+                    ToastUtil.show(context, context.getString(R.string.tor_connecting), Toast.LENGTH_SHORT)
                 }
                 TorManager.toggleTor(
                     context = context,
@@ -1105,23 +1357,15 @@ class MenuBottomSheet(
                         isTorActive = enabled
                         item.isSelected = enabled
                         normalMenuAdapter?.notifyDataSetChanged()
-                        val msg = if (enabled) {
-                            if (success) context.getString(R.string.tor_network_enabled) else "Tor proxy locked (Routing via 127.0.0.1:9050)"
-                        } else {
-                            context.getString(R.string.tor_network_disabled)
+                        val msg = when {
+                            enabled && success -> context.getString(R.string.tor_network_enabled)
+                            !enabled && !willEnable -> context.getString(R.string.tor_network_disabled)
+                            else -> "Failed to start Ren-Tor or apply WebView proxy"
                         }
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
                         onToggleTor?.invoke(enabled)
                     }
                 )
-            }
-            "ad_blocking" -> {
-                val newEnabled = !item.isSelected
-                item.isSelected = newEnabled
-                AdBlockManager.setAdBlockEnabled(context, newEnabled)
-                val msg = if (newEnabled) "Ad blocking enabled" else "Ad blocking disabled"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                onToggleAdBlock?.invoke(newEnabled)
             }
             "user_agent" -> {
                 val newEnabled = !item.isSelected
@@ -1134,14 +1378,14 @@ class MenuBottomSheet(
                 onToggleUserAgent?.invoke(newEnabled)
                 val currentTitle = UserAgentManager.getSelectedTitle(context)
                 val msg = if (newEnabled) "User-agent enabled: $currentTitle" else "User-agent disabled (Default)"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
             }
             "desktop_site" -> {
                 val newDesktop = !item.isSelected
                 item.isSelected = newDesktop
                 onToggleDesktopSite?.invoke(newDesktop)
                 val msg = if (newDesktop) "Desktop site enabled" else "Desktop site disabled"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
             }
             "night_mode" -> {
                 val currentlyDark = isNightModeActive
@@ -1151,7 +1395,7 @@ class MenuBottomSheet(
                 ThemeManager.setDarkThemeMode(context, newMode)
                 onToggleNightMode?.invoke(newDark)
                 val msg = if (newDark) "Night mode enabled" else "Night mode disabled"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
             }
             "site_config" -> {
                 dismiss()
@@ -1162,7 +1406,7 @@ class MenuBottomSheet(
                 item.isSelected = newOrientation
                 onToggleOrientation?.invoke(newOrientation)
                 val msg = if (newOrientation) "Landscape orientation enabled" else "Portrait orientation restored"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                ToastUtil.show(context, msg, Toast.LENGTH_SHORT)
             }
             "qr_code", "scan_qr_code" -> {
                 dismiss()
@@ -1188,6 +1432,9 @@ class MenuBottomSheet(
             "text_size" -> {
                 showTextSizeView()
             }
+            "page_zoom" -> {
+                showPageZoomView()
+            }
             "translate" -> {
                 showTranslateView()
             }
@@ -1205,6 +1452,14 @@ class MenuBottomSheet(
             value.toFloat(),
             context.resources.displayMetrics
         ).toInt()
+    }
+
+    private fun dpF(value: Float): Float {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value,
+            context.resources.displayMetrics
+        )
     }
 
     private class MenuPagerAdapter(
@@ -1236,7 +1491,10 @@ class MenuBottomSheet(
                 val itemView = createItemView(holder.gridLayout.context, item) {
                     if (item.isEnabled) {
                         onItemClick(item)
-                        notifyDataSetChanged()
+                        val adapterPos = holder.bindingAdapterPosition
+                        if (adapterPos != RecyclerView.NO_POSITION) {
+                            notifyItemChanged(adapterPos)
+                        }
                     }
                 }
                 if (onItemLongClick != null && item.isEnabled) {

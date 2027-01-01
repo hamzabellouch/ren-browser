@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.ToggleOn
 import androidx.compose.material.icons.outlined.ToggleOff
@@ -155,6 +158,36 @@ fun BackButton(onClick: () -> Unit) {
     }
 }
 
+@Composable
+fun DismissButton(
+    modifier: Modifier = Modifier,
+    text: String = stringResource(R.string.dismiss),
+    icon: ImageVector? = Icons.Outlined.Cancel,
+    contentColor: Color = MaterialTheme.colorScheme.primary,
+    textColor: Color = Color.Unspecified,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        modifier = modifier,
+        onClick = onClick,
+        contentPadding =
+            if (icon != null) ButtonDefaults.ButtonWithIconContentPadding
+            else ButtonDefaults.ContentPadding,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
+    ) {
+        if (icon != null) {
+            Icon(
+                modifier = Modifier.size(ButtonDefaults.IconSize),
+                imageVector = icon,
+                contentDescription = null,
+            )
+            Text(modifier = Modifier.padding(start = 8.dp), text = text, color = textColor)
+        } else {
+            Text(text = text, color = textColor)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BasePreferencePage(
@@ -190,11 +223,7 @@ fun BasePreferencePage(
             },
             containerColor = MaterialTheme.colorScheme.background
         ) { innerPadding ->
-            val adjustedPadding = PaddingValues(
-                top = innerPadding.calculateTopPadding(),
-                bottom = innerPadding.calculateBottomPadding() + 84.dp
-            )
-            content(adjustedPadding)
+            content(innerPadding)
         }
     }
 }

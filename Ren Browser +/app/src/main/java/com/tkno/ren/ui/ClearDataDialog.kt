@@ -34,6 +34,7 @@ class ClearDataDialog(
             ClearOption("cache", "Cache"),
             ClearOption("form_data", "Form data"),
             ClearOption("history", "History"),
+            ClearOption("open_tabs", "Open tabs"),
             ClearOption("closed_tabs", "Closed tabs"),
             ClearOption("web_storage", "Web storage"),
             ClearOption("cookies", "Cookies (Login status)"),
@@ -41,16 +42,29 @@ class ClearDataDialog(
         )
 
         private const val KEY_CLEAR_ON_EXIT_OPTIONS = "clear_on_exit_options"
+        private const val KEY_OPEN_TABS_DEFAULTED = "clear_data_open_tabs_defaulted"
 
         fun getSavedSelectedOptions(context: Context): Set<String> {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val defaultSet = ALL_OPTIONS.map { it.key }.toSet()
-            return prefs.getStringSet(KEY_SELECTED_OPTIONS, defaultSet) ?: defaultSet
+            val stored = prefs.getStringSet(KEY_SELECTED_OPTIONS, null) ?: return defaultSet
+            val result = stored.toMutableSet()
+            if (!prefs.getBoolean(KEY_OPEN_TABS_DEFAULTED, false)) {
+                result.add("open_tabs")
+                prefs.edit()
+                    .putStringSet(KEY_SELECTED_OPTIONS, result)
+                    .putBoolean(KEY_OPEN_TABS_DEFAULTED, true)
+                    .apply()
+            }
+            return result
         }
 
         fun saveSelectedOptions(context: Context, options: Set<String>) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putStringSet(KEY_SELECTED_OPTIONS, options).apply()
+            prefs.edit()
+                .putStringSet(KEY_SELECTED_OPTIONS, options)
+                .putBoolean(KEY_OPEN_TABS_DEFAULTED, true)
+                .apply()
         }
 
         fun getClearOnExitOptions(context: Context): Set<String> {

@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 import com.tkno.ren.model.WebTab
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Data representation of a WebTab for serialization, session restoration,
@@ -119,6 +123,24 @@ object TabSessionManager {
     const val OPTION_ASK_FIRST = "Ask first"
 
     const val MAX_CLOSED_TABS = 20
+    private const val SESSION_FILE_NAME = "tab_session_v2.json"
+    private const val SAVE_DEBOUNCE_MS = 250L
+
+    private data class OpenTabSessionSnapshot(
+        val tabs: List<SavedTab>,
+        val activeTabId: String?,
+        val activeTabIndex: Int
+    )
+
+    private val sessionIoExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "RenTabSessionIO").apply { isDaemon = true }
+    }
+    private val snapshotLock = Any()
+    @Volatile
+    private var cachedOpenSession: OpenTabSessionSnapshot? = null
+    private var pendingSaveFuture: ScheduledFuture<*>? = null
+    @Volatile
+    private var pendingWriteSnapshot: OpenTabSessionSnapshot? = null
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -183,17 +205,18 @@ object TabSessionManager {
             .filter { !it.isIncognito }
             .map { it.toSavedTab() }
 
-        val activeIndex = if (activeTabId != null) {
-            tabs.indexOfFirst { it.id == activeTabId }
+        val safeActiveTabId = activeTabId?.takeIf { id -> nonIncognitoSaved.any { it.id == id } }
+        val activeIndex = if (safeActiveTabId != null) {
+            nonIncognitoSaved.indexOfFirst { it.id == safeActiveTabId }
         } else {
             -1
         }
 
-        saveSavedTabs(context, nonIncognitoSaved, activeTabId, activeIndex)
+        saveSavedTabs(context, nonIncognitoSaved, safeActiveTabId, activeIndex)
     }
 
     /**
-     * Saves a list of [SavedTab] objects to persistent storage.
+     * Saves a list of [SavedTab] objects off the main thread to avoid SharedPreferences fsync stalls.
      */
     fun saveSavedTabs(
         context: Context,
@@ -201,37 +224,164 @@ object TabSessionManager {
         activeTabId: String? = null,
         activeTabIndex: Int = -1
     ) {
+        val appContext = context.applicationContext
         val nonIncognito = tabs.filter { !it.isIncognito }
-        val jsonStr = SavedTab.listToJson(nonIncognito)
+        val safeActiveTabId = activeTabId?.takeIf { id -> nonIncognito.any { it.id == id } }
+        val safeActiveIndex = if (safeActiveTabId != null) {
+            nonIncognito.indexOfFirst { it.id == safeActiveTabId }
+        } else {
+            -1
+        }
 
-        getPrefs(context).edit()
-            .putString(KEY_SAVED_OPEN_TABS, jsonStr)
-            .putString(KEY_SAVED_ACTIVE_TAB_ID, activeTabId ?: "")
-            .putInt(KEY_SAVED_ACTIVE_TAB_INDEX, activeTabIndex)
-            .apply()
+        val snapshot = OpenTabSessionSnapshot(
+            tabs = nonIncognito,
+            activeTabId = safeActiveTabId,
+            activeTabIndex = safeActiveIndex
+        )
+        scheduleOpenSessionPersist(appContext, snapshot, immediate = false)
+    }
+
+    /**
+     * Persists the current session asynchronously right away without waiting for the debounce window.
+     */
+    fun saveOpenTabsImmediately(context: Context, tabs: List<WebTab>, activeTabId: String? = null) {
+        val appContext = context.applicationContext
+        val nonIncognito = tabs
+            .filter { !it.isIncognito }
+            .map { it.toSavedTab() }
+        val safeActiveTabId = activeTabId?.takeIf { id -> nonIncognito.any { it.id == id } }
+        val safeActiveIndex = if (safeActiveTabId != null) {
+            nonIncognito.indexOfFirst { it.id == safeActiveTabId }
+        } else {
+            -1
+        }
+        scheduleOpenSessionPersist(
+            appContext,
+            OpenTabSessionSnapshot(nonIncognito, safeActiveTabId, safeActiveIndex),
+            immediate = true
+        )
+    }
+
+    private fun scheduleOpenSessionPersist(
+        appContext: Context,
+        snapshot: OpenTabSessionSnapshot,
+        immediate: Boolean
+    ) {
+        synchronized(snapshotLock) {
+            cachedOpenSession = snapshot
+            pendingWriteSnapshot = snapshot
+            pendingSaveFuture?.cancel(false)
+            val task = Runnable {
+                val toWrite = synchronized(snapshotLock) {
+                    val pending = pendingWriteSnapshot
+                    pendingWriteSnapshot = null
+                    pending
+                } ?: return@Runnable
+                writeOpenSessionToFile(File(appContext.filesDir, SESSION_FILE_NAME), toWrite)
+            }
+            pendingSaveFuture = if (immediate) {
+                sessionIoExecutor.schedule(task, 0L, TimeUnit.MILLISECONDS)
+            } else {
+                sessionIoExecutor.schedule(task, SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
+
+    internal fun writeOpenSessionToFile(targetFile: File, tabs: List<SavedTab>, activeTabId: String?, activeTabIndex: Int): Boolean {
+        return writeOpenSessionToFile(targetFile, OpenTabSessionSnapshot(tabs, activeTabId, activeTabIndex))
+    }
+
+    private fun writeOpenSessionToFile(targetFile: File, snapshot: OpenTabSessionSnapshot): Boolean {
+        val parent = targetFile.parentFile ?: return false
+        if (!parent.exists()) parent.mkdirs()
+        val tempFile = File(parent, "${targetFile.name}.tmp")
+        return try {
+            val root = JSONObject().apply {
+                val arr = JSONArray()
+                for (tab in snapshot.tabs) {
+                    arr.put(tab.toJson())
+                }
+                put("tabs", arr)
+                put("activeTabId", snapshot.activeTabId ?: "")
+                put("activeTabIndex", snapshot.activeTabIndex)
+            }
+            tempFile.writeText(root.toString(), Charsets.UTF_8)
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+            true
+        } catch (_: Exception) {
+            runCatching { tempFile.delete() }
+            false
+        }
+    }
+
+    internal fun readOpenSessionFromFile(file: File): Triple<List<SavedTab>, String?, Int>? {
+        if (!file.exists() || file.length() <= 0L) return null
+        return try {
+            val obj = JSONObject(file.readText(Charsets.UTF_8))
+            val tabsArr = obj.optJSONArray("tabs")
+            val parsedTabs = if (tabsArr != null) {
+                val list = mutableListOf<SavedTab>()
+                for (i in 0 until tabsArr.length()) {
+                    val item = tabsArr.optJSONObject(i) ?: continue
+                    val st = SavedTab.fromJson(item)
+                    if (!st.isIncognito) list.add(st)
+                }
+                list
+            } else {
+                emptyList()
+            }
+            val activeId = obj.optString("activeTabId", "").takeIf { it.isNotBlank() }
+            val activeIdx = obj.optInt("activeTabIndex", -1)
+            Triple(parsedTabs, activeId, activeIdx)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun loadOpenSession(context: Context): OpenTabSessionSnapshot {
+        cachedOpenSession?.let { return it }
+        synchronized(snapshotLock) {
+            cachedOpenSession?.let { return it }
+            val sessionFile = File(context.applicationContext.filesDir, SESSION_FILE_NAME)
+            val fromFile = readOpenSessionFromFile(sessionFile)
+            val loaded = if (fromFile != null) {
+                OpenTabSessionSnapshot(fromFile.first, fromFile.second, fromFile.third)
+            } else {
+                // Legacy SharedPreferences fallback for seamless upgrade migration
+                val prefs = getPrefs(context)
+                val legacyTabs = SavedTab.listFromJson(prefs.getString(KEY_SAVED_OPEN_TABS, null))
+                    .filter { !it.isIncognito }
+                val legacyActiveId = prefs.getString(KEY_SAVED_ACTIVE_TAB_ID, null)?.takeIf { it.isNotBlank() }
+                val legacyActiveIdx = prefs.getInt(KEY_SAVED_ACTIVE_TAB_INDEX, -1)
+                OpenTabSessionSnapshot(legacyTabs, legacyActiveId, legacyActiveIdx)
+            }
+            cachedOpenSession = loaded
+            return loaded
+        }
     }
 
     /**
      * Returns the saved list of open non-incognito tabs from the previous session.
      */
     fun getSavedOpenTabs(context: Context): List<SavedTab> {
-        val jsonStr = getPrefs(context).getString(KEY_SAVED_OPEN_TABS, null)
-        return SavedTab.listFromJson(jsonStr).filter { !it.isIncognito }
+        return loadOpenSession(context).tabs
     }
 
     /**
      * Returns the ID of the tab that was active when the session was saved.
      */
     fun getSavedActiveTabId(context: Context): String? {
-        val id = getPrefs(context).getString(KEY_SAVED_ACTIVE_TAB_ID, null)
-        return if (!id.isNullOrBlank()) id else null
+        return loadOpenSession(context).activeTabId
     }
 
     /**
      * Returns the index of the tab that was active when the session was saved.
      */
     fun getSavedActiveTabIndex(context: Context): Int {
-        return getPrefs(context).getInt(KEY_SAVED_ACTIVE_TAB_INDEX, -1)
+        return loadOpenSession(context).activeTabIndex
     }
 
     /**
@@ -349,10 +499,29 @@ object TabSessionManager {
     // Clear Session Data Support
     // =========================================================================
 
+    private fun clearOpenTabsStorage(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(snapshotLock) {
+            pendingSaveFuture?.cancel(false)
+            pendingSaveFuture = null
+            pendingWriteSnapshot = null
+            cachedOpenSession = OpenTabSessionSnapshot(emptyList(), null, -1)
+        }
+        sessionIoExecutor.execute {
+            runCatching {
+                val sessionFile = File(appContext.filesDir, SESSION_FILE_NAME)
+                if (sessionFile.exists()) sessionFile.delete()
+                val tempFile = File(appContext.filesDir, "${SESSION_FILE_NAME}.tmp")
+                if (tempFile.exists()) tempFile.delete()
+            }
+        }
+    }
+
     /**
      * Clears only the saved open tabs session data.
      */
     fun clearOpenTabs(context: Context) {
+        clearOpenTabsStorage(context)
         getPrefs(context).edit()
             .remove(KEY_SAVED_OPEN_TABS)
             .remove(KEY_SAVED_ACTIVE_TAB_ID)
@@ -364,6 +533,7 @@ object TabSessionManager {
      * Clears both saved open tabs and closed tabs history stack.
      */
     fun clearSession(context: Context) {
+        clearOpenTabsStorage(context)
         getPrefs(context).edit()
             .remove(KEY_SAVED_OPEN_TABS)
             .remove(KEY_SAVED_ACTIVE_TAB_ID)
@@ -376,6 +546,7 @@ object TabSessionManager {
      * Clears all data managed by [TabSessionManager].
      */
     fun clearAll(context: Context) {
+        clearOpenTabsStorage(context)
         getPrefs(context).edit().clear().apply()
     }
 }

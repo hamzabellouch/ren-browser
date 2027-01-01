@@ -79,15 +79,15 @@ Ren Browser follows clean architecture and modern Android design patterns:
 * **Language & Concurrency:** 100% Kotlin, Kotlin Coroutines, and StateFlow / SharedFlow.
 * **UI & Design:** Jetpack Compose, Material Design 3 (Material You), Dynamic Theming, and Smooth Transitions.
 * **Privacy & Network Stack:**
-  - `RenTor Engine` & `RenTorController` *(Plus edition)* for SOCKS5 onion routing and bridge configurations.
-  - `Android WebView` with custom request interceptors, script injectors, and cookie sandboxing.
-  - `OkHttp 4` with connection pooling and secure HTTP client interceptors.
+  - `RenTor Engine` & `RenTorController` *(Plus edition only)* for SOCKS5 onion routing and bridge configurations.
+  - `Android WebView` with custom request interceptors, script injectors, and cookie/profile sandboxing.
+  - `HttpURLConnection` with strict HTTPS enforcement and manual redirect validation.
 * **Hardware & Utility Engines:**
-  - `CameraX` & `ZXing Core` for hardware-accelerated QR code scanning and matrix generation.
+  - `ZXing Core` for on-device QR code generation (Standard & Plus). `CameraX` scanner support is only applicable where included.
 * **Storage & Persistence:**
-  - SharedPreferences and local SQLite storage strictly kept on-device with zero cloud dependencies.
+  - Local JSON files and `SharedPreferences` strictly kept on-device with zero cloud dependencies (and Android backups disabled).
 * **Testing:**
-  - JUnit 4 & Robolectric testing suite for core managers (`AdBlockManagerTest`, `BookmarkManagerTest`, `SearchSuggestionManagerTest`, `TabSessionManagerTest`, `UpdateUtilTest`, plus `RenTorTest` in **Ren Browser Plus**).
+  - JUnit 4 unit test suite for core managers (`AdBlockManagerTest`, `BookmarkManagerTest`, `LanguageManagerTest`, `ReaderModeManagerTest`, `ScriptManagerTest`, `SearchSuggestionManagerTest`, `SiteConfigManagerTest`, `TabSessionManagerTest`, `UpdateUtilTest`, plus `RenTorTest` in **Ren Browser Plus**).
 
 
 ## 🔥 Installation
@@ -130,10 +130,10 @@ To build and test Ren Browser locally, make sure you have the latest version of 
 > There is always a possibility of error, so we assume no responsibility for any inaccuracies.
 
 
-### <a name="Copyright©2026"></a> Copyright © 2026
+### <a name="Copyright©2027"></a> Copyright © 2027
 
 Thank you for checking out Ren Browser. If you have any feedback or suggestions, feel free to contact us:
 hamzabellouchcontact@gmail.com
 
 Stay connected and follow us on:  
-[WhatsApp](https://whatsapp.com/channel/0029Vb7MArw0LKZMpjjqOk2P) | [Facebook](https://facebook.com/hamzabellouch0) | [Instagram](https://instagram.com/hamzabellouch0) | [Twitter](https://twitter.com/hamzabellouch0) | [Telegram](https://t.me/hammzabellouch) | [LinkedIn](https://www.linkedin.com/in/hamzabellouch)
+[WhatsApp](https://whatsapp.com/channel/0029Vb7MArw0LKZMpjjqOk2P) | [Facebook](https://facebook.com/hamzabellouch0) | [Instagram](https://instagram.com/hamzabellouch0) | [Twitter](https://twitter.com/hamzabellouch0) | [Telegram](https://t.me/hamzabellouch) | [LinkedIn](https://www.linkedin.com/in/hamzabellouch)

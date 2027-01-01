@@ -2,11 +2,9 @@ package com.tkno.ren.util
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.UUID
 
 class BookmarkManagerTest {
 
@@ -18,45 +16,27 @@ class BookmarkManagerTest {
             parentId = null,
             timestamp = 1700000000000L
         )
-
         assertEquals("f-1", folder.id)
         assertEquals("Development", folder.title)
         assertNull(folder.parentId)
         assertEquals(1700000000000L, folder.timestamp)
-
-        val subFolder = BookmarkFolder(
-            id = "f-2",
-            title = "Kotlin",
-            parentId = "f-1",
-            timestamp = 1700000001000L
-        )
-        assertEquals("f-1", subFolder.parentId)
     }
 
     @Test
-    fun testBookmarkItemCreation() {
-        val item = BookmarkItem(
-            id = "b-1",
-            title = "Google Search",
-            url = "https://www.google.com",
-            favicon = "data:image/png;base64,mock",
-            folderId = "f-1",
-            timestamp = 1700000000000L
-        )
-
-        assertEquals("b-1", item.id)
-        assertEquals("Google Search", item.title)
-        assertEquals("https://www.google.com", item.url)
-        assertEquals("data:image/png;base64,mock", item.favicon)
-        assertEquals("f-1", item.folderId)
-        assertEquals(1700000000000L, item.timestamp)
+    fun testSafeBookmarkUrlValidation() {
+        assertTrue(BookmarkManager.isSafeBookmarkUrl("https://github.com/hamzabellouch/ren-browser"))
+        assertTrue(BookmarkManager.isSafeBookmarkUrl("http://example.com/path"))
+        assertFalse(BookmarkManager.isSafeBookmarkUrl("javascript:alert(1)"))
+        assertFalse(BookmarkManager.isSafeBookmarkUrl("data:text/html,<script>alert(1)</script>"))
+        assertFalse(BookmarkManager.isSafeBookmarkUrl("file:///etc/passwd"))
+        assertFalse(BookmarkManager.isSafeBookmarkUrl("content://com.tkno.ren.fileprovider/x"))
+        assertFalse(BookmarkManager.isSafeBookmarkUrl("about:blank"))
     }
 
     @Test
-    fun testNetscapeHtmlParsingStructure() {
+    fun testNetscapeHtmlParsingUsesRealParser() {
         val sampleNetscapeHtml = """
             <!DOCTYPE NETSCAPE-Bookmark-file-1>
-            <!-- This is an automatically generated file. -->
             <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
             <TITLE>Bookmarks</TITLE>
             <H1>Bookmarks</H1>
@@ -65,88 +45,47 @@ class BookmarkManagerTest {
                 <DT><H3 ADD_DATE="1600000010">Search Engines</H3>
                 <DL><p>
                     <DT><A HREF="https://google.com" ADD_DATE="1600000020">Google &amp; Search</A>
-                    <DT><A HREF="https://bing.com" ADD_DATE="1600000030" ICON="data:image/png;base64,xyz">Bing &quot;Engine&quot;</A>
+                    <DT><A HREF="https://bing.com" ADD_DATE="1600000030">Bing &quot;Engine&quot; &#x21;</A>
+                    <DT><A HREF="javascript:alert(1)" ADD_DATE="1600000035">Evil</A>
                 </DL><p>
                 <DT><A HREF="https://github.com" ADD_DATE="1600000040">GitHub</A>
             </DL><p>
         """.trimIndent()
 
-        // Test regex pattern extraction on this HTML
-        val tagPattern = java.util.regex.Pattern.compile(
-            "(?i)(<h3\\b([^>]*)>(.*?)(?:</h3>|$))|(<a\\b([^>]*?)>(.*?)(?:</a>|$))|(</dl>)",
-            java.util.regex.Pattern.DOTALL
-        )
+        val (folders, bookmarks) = BookmarkManager.parseNetscapeHtml(sampleNetscapeHtml)
+        assertEquals(1, folders.size)
+        assertEquals("Search Engines", folders[0].title)
+        assertNull(folders[0].parentId)
 
-        val matcher = tagPattern.matcher(sampleNetscapeHtml)
-        var h3Count = 0
-        var aCount = 0
-        var dlCloseCount = 0
-
-        while (matcher.find()) {
-            if (matcher.group(1) != null) {
-                h3Count++
-                val folderTitle = matcher.group(3)
-                assertEquals("Search Engines", folderTitle?.trim())
-            } else if (matcher.group(4) != null) {
-                aCount++
-            } else if (matcher.group(7) != null) {
-                dlCloseCount++
-            }
-        }
-
-        assertEquals(1, h3Count)
-        assertEquals(4, aCount)
-        assertEquals(2, dlCloseCount)
+        // javascript: bookmark must be rejected
+        assertEquals(4, bookmarks.size)
+        assertEquals("DuckDuckGo", bookmarks[0].title)
+        assertNull(bookmarks[0].folderId)
+        assertEquals("Google & Search", bookmarks[1].title)
+        assertEquals(folders[0].id, bookmarks[1].folderId)
+        assertEquals("Bing \"Engine\" !", bookmarks[2].title)
+        assertEquals(folders[0].id, bookmarks[2].folderId)
+        assertEquals("GitHub", bookmarks[3].title)
+        assertNull(bookmarks[3].folderId)
     }
 
     @Test
-    fun testAttributeExtraction() {
+    fun testAttributeExtractionUsesRealHelper() {
         val attrString = "HREF=\"https://github.com/hamzabellouch/ren-browser\" ADD_DATE=\"1690000000\" ICON=\"data:image/png;base64,abc\""
-        
-        fun extract(attr: String): String? {
-            val pattern = java.util.regex.Pattern.compile(
-                "(?i)\\b$attr\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
-            )
-            val m = pattern.matcher(attrString)
-            if (m.find()) {
-                return m.group(1) ?: m.group(2) ?: m.group(3)
-            }
-            return null
-        }
-
-        assertEquals("https://github.com/hamzabellouch/ren-browser", extract("HREF"))
-        assertEquals("1690000000", extract("ADD_DATE"))
-        assertEquals("data:image/png;base64,abc", extract("ICON"))
-        assertNull(extract("NON_EXISTENT"))
+        assertEquals("https://github.com/hamzabellouch/ren-browser", BookmarkManager.extractAttributeValue(attrString, "HREF"))
+        assertEquals("1690000000", BookmarkManager.extractAttributeValue(attrString, "ADD_DATE"))
+        assertEquals("data:image/png;base64,abc", BookmarkManager.extractAttributeValue(attrString, "ICON"))
+        assertNull(BookmarkManager.extractAttributeValue(attrString, "NON_EXISTENT"))
     }
 
     @Test
-    fun testHtmlEntityEscaping() {
-        fun escapeHtml(text: String): String {
-            return text
-                .replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;")
-        }
-
-        fun unescapeHtml(text: String): String {
-            return text
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&apos;", "'")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&")
-                .replace("&#x2F;", "/")
-        }
-
+    fun testHtmlEntityEscapingUsesRealHelpers() {
         val original = "Ren Browser <Fast & \"Secure\"> 'Beta'"
-        val escaped = escapeHtml(original)
+        val escaped = BookmarkManager.escapeHtml(original)
         assertEquals("Ren Browser &lt;Fast &amp; &quot;Secure&quot;&gt; &#39;Beta&#39;", escaped)
-
-        val unescaped = unescapeHtml(escaped)
-        assertEquals(original, unescaped)
+        assertEquals(original, BookmarkManager.unescapeHtml(escaped))
+        assertEquals("A&B <C> !", BookmarkManager.unescapeHtml("A&#38;B &lt;C&gt; &#x21;"))
+        // Ensure double-unescaping does not happen
+        assertEquals("&lt;script&gt;", BookmarkManager.unescapeHtml("&amp;lt;script&amp;gt;"))
     }
 }

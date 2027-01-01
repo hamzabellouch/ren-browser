@@ -652,12 +652,26 @@ fun ProfileView(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            val avatarBitmap = remember(avatarPath) {
-                if (avatarPath.isNotEmpty()) {
-                    val file = File(avatarPath)
-                    if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
-                } else {
-                    null
+            var avatarBitmap by remember { mutableStateOf<Bitmap?>(null) }
+            LaunchedEffect(avatarPath) {
+                avatarBitmap = withContext(Dispatchers.IO) {
+                    if (avatarPath.isNotEmpty()) {
+                        val file = File(avatarPath)
+                        if (file.exists()) {
+                            runCatching {
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                                var sample = 1
+                                while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) {
+                                    sample *= 2
+                                }
+                                BitmapFactory.decodeFile(
+                                    file.absolutePath,
+                                    BitmapFactory.Options().apply { inSampleSize = sample }
+                                )
+                            }.getOrNull()
+                        } else null
+                    } else null
                 }
             }
 
@@ -683,9 +697,10 @@ fun ProfileView(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (avatarBitmap != null) {
+                    val currentAvatar = avatarBitmap
+                    if (currentAvatar != null) {
                         Image(
-                            bitmap = avatarBitmap.asImageBitmap(),
+                            bitmap = currentAvatar.asImageBitmap(),
                             contentDescription = "Profile Avatar",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -885,7 +900,7 @@ private fun ProfileHowItWorksDialog(onDismissRequest: () -> Unit) {
                             role = Role.Button,
                             onClick = {
                                 onDismissRequest()
-                                uriHandler.openUri("https://github.com")
+                                uriHandler.openUri("https://github.com/hamzabellouch/ren-browser")
                             }
                         )
                 ) {
@@ -931,9 +946,22 @@ private fun ProfileHowItWorksDialog(onDismissRequest: () -> Unit) {
 }
 
 private fun loadOrientedBitmap(context: Context, uri: Uri): Bitmap? {
-    val inputStream = context.contentResolver.openInputStream(uri) ?: return null
-    val original = BitmapFactory.decodeStream(inputStream) ?: return null
-    runCatching { inputStream.close() }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    } ?: return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    val maxDim = 1024
+    while (bounds.outWidth / sampleSize > maxDim * 2 || bounds.outHeight / sampleSize > maxDim * 2) {
+        sampleSize *= 2
+    }
+
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val original = context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, decodeOpts)
+    } ?: return null
 
     val orientation = runCatching {
         context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -947,8 +975,18 @@ private fun loadOrientedBitmap(context: Context, uri: Uri): Bitmap? {
 
     val matrix = android.graphics.Matrix()
     when (orientation) {
-        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
         android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
         android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
         else -> return original
     }
@@ -1197,7 +1235,8 @@ private fun ProfileActualCropDialog(
 @Composable
 private fun ProfileValidationTooltipIcon(invalidChars: List<Char>, defaultError: String) {
     var showTooltip by remember { mutableStateOf(true) }
-    val isArabic = Locale.getDefault().language == "ar"
+    val context = LocalContext.current
+    val isArabic = context.resources.configuration.locales.get(0)?.language == "ar"
 
     val message = remember(invalidChars, defaultError, isArabic) {
         val distinctChars = invalidChars.distinct()

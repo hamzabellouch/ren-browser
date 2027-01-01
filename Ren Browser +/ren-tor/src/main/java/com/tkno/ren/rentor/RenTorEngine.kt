@@ -20,11 +20,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.Socket
-import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Ren-Tor Engine: High-performance embedded Tor daemon controller & privacy engine
@@ -32,21 +30,35 @@ import java.net.URL
  */
 object RenTorEngine {
     private const val TAG = "RenTorEngine"
+    private const val VERIFY_URL = "https://check.torproject.org/api/ip"
+    private const val VERIFY_MAX_BYTES = 65536
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _state = MutableStateFlow(RenTorEngineState())
     val state: StateFlow<RenTorEngineState> = _state.asStateFlow()
 
-    private val _logs = MutableSharedFlow<RenTorLogEntry>(replay = 50)
+    private val _logs = MutableSharedFlow<RenTorLogEntry>(
+        replay = 50,
+        extraBufferCapacity = 64
+    )
     val logs: SharedFlow<RenTorLogEntry> = _logs.asSharedFlow()
 
+    @Volatile
     private var controller: RenTorController? = null
+    @Volatile
     private var monitorJob: Job? = null
+    @Volatile
     private var streamJob: Job? = null
+    @Volatile
     private var statsJob: Job? = null
+    @Volatile
     private var torProcess: Process? = null
-    private var isStarting = false
+    @Volatile
+    private var activeCookieFile: File? = null
+    private val isStarting = AtomicBoolean(false)
+
+    @Volatile
     var onUnexpectedDisconnect: (() -> Unit)? = null
 
     val bootstrapProgress: Int
@@ -59,6 +71,7 @@ object RenTorEngine {
      * Checks whether the local SOCKS proxy port is currently listening and accepting connections.
      */
     fun isSocksPortOpen(host: String = "127.0.0.1", port: Int = 9050, timeoutMs: Int = 1200): Boolean {
+        if (port !in 1..65535 || host.isBlank()) return false
         return try {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
@@ -76,31 +89,38 @@ object RenTorEngine {
             RenTorLogEntry.LogLevel.ERROR -> Log.e(TAG, message)
             RenTorLogEntry.LogLevel.DEBUG -> Log.d(TAG, message)
         }
-        engineScope.launch {
-            _logs.emit(RenTorLogEntry(level, message))
-        }
+        _logs.tryEmit(RenTorLogEntry(level, message))
     }
 
     /**
-     * Finds the native Tor executable in the application's native library path.
+     * Finds the native Tor executable strictly inside the read-only nativeLibraryDir.
      */
-    private fun findTorExecutable(context: Context, torDir: File): File? {
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val files = nativeDir.listFiles()
-        if (files != null) {
-            for (file in files) {
-                if (file.name == "libtor.so" || file.name == "libKmpTor.so") {
-                    return file
+    private fun findTorExecutable(context: Context): File? {
+        val nativeLibDir = context.applicationInfo.nativeLibraryDir ?: return null
+        val nativeDir = File(nativeLibDir)
+        val files = nativeDir.listFiles() ?: return null
+        return files.firstOrNull { (it.name == "libtor.so" || it.name == "libKmpTor.so") && it.isFile }
+    }
+
+    private fun terminateProcess(proc: Process?) {
+        if (proc == null) return
+        runCatching { proc.inputStream.close() }
+        runCatching { proc.outputStream.close() }
+        runCatching { proc.errorStream.close() }
+        runCatching { proc.destroy() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val deadline = System.currentTimeMillis() + 300L
+            while (proc.isAlive && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(25L)
+                } catch (_: InterruptedException) {
+                    break
                 }
             }
+            if (proc.isAlive) {
+                runCatching { proc.destroyForcibly() }
+            }
         }
-
-        val local = File(torDir, "libtor.so")
-        if (local.exists()) {
-            return local
-        }
-
-        return null
     }
 
     /**
@@ -116,6 +136,14 @@ object RenTorEngine {
         val host = "127.0.0.1"
         val port = settings.socksPort
         val ctrlPort = settings.controlPort
+
+        if (!RenTorConfig.isValidPort(port) || !RenTorConfig.isValidPort(ctrlPort) || !RenTorConfig.isValidPort(settings.dnsPort)) {
+            val err = "Invalid Tor port configuration."
+            appendLog(RenTorLogEntry.LogLevel.ERROR, err)
+            _state.update { it.copy(status = RenTorStatus.ERROR, lastError = err) }
+            onComplete(false, err)
+            return
+        }
 
         _state.update {
             it.copy(
@@ -133,12 +161,11 @@ object RenTorEngine {
             return
         }
 
-        if (isStarting) {
+        if (!isStarting.compareAndSet(false, true)) {
             onProgress(_state.value.bootstrapProgress, "Ren-Tor is already initializing...")
             return
         }
 
-        isStarting = true
         _state.update {
             it.copy(
                 status = RenTorStatus.INITIALIZING,
@@ -152,9 +179,20 @@ object RenTorEngine {
 
         monitorJob?.cancel()
         monitorJob = engineScope.launch(Dispatchers.IO) {
+            val config = RenTorConfig(appContext, settings)
+
             if (isSocksPortOpen(host, port)) {
-                isStarting = false
-                appendLog(RenTorLogEntry.LogLevel.INFO, "Ren-Tor daemon is already running and accessible on port $port.")
+                isStarting.set(false)
+                val existingCookie = config.cookieAuthFile.takeIf { it.isFile && it.canRead() }
+                activeCookieFile = existingCookie
+                if (existingCookie == null) {
+                    appendLog(RenTorLogEntry.LogLevel.WARN, "External SOCKS proxy detected on port $port (ControlPort stats unavailable without auth cookie).")
+                } else {
+                    appendLog(RenTorLogEntry.LogLevel.INFO, "Ren-Tor daemon is already running and accessible on port $port.")
+                }
+                if (!isActive || _state.value.status == RenTorStatus.DISCONNECTED || _state.value.status == RenTorStatus.STOPPING) {
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         status = RenTorStatus.CONNECTED,
@@ -163,30 +201,38 @@ object RenTorEngine {
                     )
                 }
                 withContext(Dispatchers.Main) {
+                    if (!isActive || _state.value.status != RenTorStatus.CONNECTED) return@withContext
                     onProgress(100, "Ren-Tor is active and connected.")
-                    startStatsPolling(ctrlPort)
+                    startStatsPolling(ctrlPort, existingCookie)
                     onComplete(true, "Connected")
                 }
                 return@launch
             }
 
-            val config = RenTorConfig(appContext, settings)
             val torrcFile = try {
                 config.generateTorrc()
             } catch (e: Exception) {
-                appendLog(RenTorLogEntry.LogLevel.ERROR, "Failed to generate torrc: ${e.message}")
-                null
+                val msg = e.message ?: "Failed to generate Tor configuration (torrc)."
+                appendLog(RenTorLogEntry.LogLevel.ERROR, "Failed to generate torrc: $msg")
+                isStarting.set(false)
+                _state.update {
+                    it.copy(
+                        status = RenTorStatus.ERROR,
+                        lastError = msg
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    onProgress(0, msg)
+                    onComplete(false, msg)
+                }
+                return@launch
             }
 
-            val executable = findTorExecutable(appContext, config.torDir)
-            if (executable == null || torrcFile == null) {
-                val errMsg = if (executable == null) {
-                    "Native Tor binary (libtor.so) not found in ${appContext.applicationInfo.nativeLibraryDir}"
-                } else {
-                    "Failed to generate Tor configuration (torrc)."
-                }
+            val executable = findTorExecutable(appContext)
+            if (executable == null) {
+                val errMsg = "Native Tor binary (libtor.so) not found in ${appContext.applicationInfo.nativeLibraryDir}"
                 appendLog(RenTorLogEntry.LogLevel.ERROR, errMsg)
-                isStarting = false
+                isStarting.set(false)
                 _state.update {
                     it.copy(
                         status = RenTorStatus.ERROR,
@@ -200,13 +246,17 @@ object RenTorEngine {
                 return@launch
             }
 
+            activeCookieFile = config.cookieAuthFile
+
             try {
                 torProcess?.let { existing ->
-                    runCatching { existing.destroy() }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && existing.isAlive) {
-                        runCatching { existing.destroyForcibly() }
-                    }
                     torProcess = null
+                    terminateProcess(existing)
+                }
+
+                // Clear stale cookie file before launching a new Tor daemon.
+                if (config.cookieAuthFile.exists()) {
+                    runCatching { config.cookieAuthFile.delete() }
                 }
 
                 val cmd = listOf(executable.absolutePath, "-f", torrcFile.absolutePath)
@@ -216,29 +266,34 @@ object RenTorEngine {
                 pb.redirectErrorStream(true)
                 val process = pb.start()
                 torProcess = process
-                appendLog(RenTorLogEntry.LogLevel.INFO, "Started Tor daemon process from ${executable.absolutePath}")
+                appendLog(RenTorLogEntry.LogLevel.INFO, "Started Tor daemon process from ${executable.name}")
 
                 streamJob?.cancel()
                 streamJob = engineScope.launch(Dispatchers.IO) {
                     try {
-                        val reader = process.inputStream.bufferedReader()
-                        while (isActive) {
-                            val line = reader.readLine() ?: break
-                            appendLog(RenTorLogEntry.LogLevel.DEBUG, "[Tor] $line")
+                        process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            while (isActive) {
+                                val line = reader.readLine() ?: break
+                                appendLog(RenTorLogEntry.LogLevel.DEBUG, "[Tor] $line")
 
-                            if (line.contains("Bootstrapped ")) {
-                                val match = Regex("""Bootstrapped\s+(\d+)%""").find(line)
-                                match?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { percent ->
-                                    val cleanMsg = line.substringAfter("] ").ifEmpty { line }
-                                    _state.update {
-                                        it.copy(
-                                            status = if (percent >= 100) RenTorStatus.CONNECTED else RenTorStatus.BOOTSTRAPPING,
-                                            bootstrapProgress = percent,
-                                            bootstrapMessage = cleanMsg
-                                        )
-                                    }
-                                    withContext(Dispatchers.Main) {
-                                        onProgress(percent, cleanMsg)
+                                if (line.contains("Bootstrapped ")) {
+                                    val match = Regex("""Bootstrapped\s+(\d+)%""").find(line)
+                                    match?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { percent ->
+                                        val cleanMsg = line.substringAfter("] ").ifEmpty { line }
+                                        _state.update { current ->
+                                            if (current.status == RenTorStatus.DISCONNECTED || current.status == RenTorStatus.STOPPING) {
+                                                current
+                                            } else {
+                                                current.copy(
+                                                    status = if (percent >= 100) RenTorStatus.CONNECTED else RenTorStatus.BOOTSTRAPPING,
+                                                    bootstrapProgress = percent,
+                                                    bootstrapMessage = cleanMsg
+                                                )
+                                            }
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            if (isActive) onProgress(percent, cleanMsg)
+                                        }
                                     }
                                 }
                             }
@@ -249,7 +304,8 @@ object RenTorEngine {
                 }
             } catch (e: Exception) {
                 appendLog(RenTorLogEntry.LogLevel.ERROR, "Failed to start Tor process: ${e.message}")
-                isStarting = false
+                isStarting.set(false)
+                activeCookieFile = null
                 _state.update {
                     it.copy(
                         status = RenTorStatus.ERROR,
@@ -270,6 +326,10 @@ object RenTorEngine {
             while (isActive && attempts < maxAttempts) {
                 delay(500)
                 attempts++
+
+                if (_state.value.status == RenTorStatus.DISCONNECTED || _state.value.status == RenTorStatus.STOPPING) {
+                    break
+                }
 
                 if (isSocksPortOpen(host, port)) {
                     connected = true
@@ -297,11 +357,27 @@ object RenTorEngine {
                 }
             }
 
-            isStarting = false
+            val wasCancelled = !isActive ||
+                _state.value.status == RenTorStatus.DISCONNECTED ||
+                _state.value.status == RenTorStatus.STOPPING
+
+            if (!connected) {
+                val orphan = torProcess
+                torProcess = null
+                streamJob?.cancel()
+                terminateProcess(orphan)
+                activeCookieFile = null
+            }
+
+            isStarting.set(false)
+            if (wasCancelled) {
+                return@launch
+            }
+
             withContext(Dispatchers.Main) {
                 if (connected) {
                     appendLog(RenTorLogEntry.LogLevel.INFO, "Ren-Tor connected successfully!")
-                    startStatsPolling(ctrlPort)
+                    startStatsPolling(ctrlPort, config.cookieAuthFile)
                     onProgress(100, "Ren-Tor connected successfully!")
                     onComplete(true, "Ren-Tor connected successfully")
                 } else {
@@ -321,15 +397,20 @@ object RenTorEngine {
     }
 
     /**
-     * Periodically queries live circuits and bandwidth statistics via RenTorController.
+     * Periodically monitors Tor daemon health and queries circuits/bandwidth when cookie auth is available.
      */
-    private fun startStatsPolling(controlPort: Int) {
+    private fun startStatsPolling(controlPort: Int, cookieFile: File?) {
         statsJob?.cancel()
         controller?.close()
-        controller = RenTorController(port = controlPort)
+        val ctrl = if (cookieFile != null) {
+            RenTorController(port = controlPort, cookieAuthFile = cookieFile)
+        } else {
+            null
+        }
+        controller = ctrl
 
         statsJob = engineScope.launch(Dispatchers.IO) {
-            controller?.connect()
+            ctrl?.connect()
             var consecutivePortFailures = 0
             while (isActive && isConnected) {
                 val proc = torProcess
@@ -347,6 +428,10 @@ object RenTorEngine {
                         "Tor SOCKS proxy stopped responding."
                     }
                     appendLog(RenTorLogEntry.LogLevel.ERROR, reason)
+                    controller?.close()
+                    controller = null
+                    torProcess = null
+                    activeCookieFile = null
                     _state.update {
                         it.copy(
                             status = RenTorStatus.ERROR,
@@ -364,17 +449,19 @@ object RenTorEngine {
                     break
                 }
 
-                try {
-                    val circuits = controller?.getCircuits() ?: emptyList()
-                    val traffic = controller?.getTraffic() ?: RenTorTraffic()
-                    _state.update {
-                        it.copy(
-                            circuits = circuits,
-                            traffic = traffic
-                        )
+                if (ctrl != null) {
+                    try {
+                        val circuits = ctrl.getCircuits()
+                        val traffic = ctrl.getTraffic()
+                        _state.update {
+                            it.copy(
+                                circuits = circuits,
+                                traffic = traffic
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Stats polling tick error: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    Log.d(TAG, "Stats polling tick error: ${e.message}")
                 }
                 delay(4000)
             }
@@ -387,23 +474,33 @@ object RenTorEngine {
      */
     fun renewIdentity(onResult: (Boolean, String) -> Unit) {
         engineScope.launch {
+            val cookie = activeCookieFile
+            if (controller == null && cookie == null) {
+                onResult(false, "Cannot rotate circuit: Tor control authentication unavailable.")
+                return@launch
+            }
             _state.update { it.copy(status = RenTorStatus.REFRESHING_IDENTITY) }
-            val ctrl = controller ?: RenTorController(port = _state.value.controlPort).also { controller = it }
+            val ctrl = controller ?: RenTorController(
+                port = _state.value.controlPort,
+                cookieAuthFile = cookie
+            ).also { controller = it }
             val success = ctrl.signalNewnym()
 
             if (success) {
                 appendLog(RenTorLogEntry.LogLevel.INFO, "Ren-Tor: New identity requested (Circuit rotated)")
                 _state.update {
                     it.copy(
-                        status = RenTorStatus.CONNECTED,
+                        status = if (isSocksPortOpen("127.0.0.1", it.socksPort, 600)) RenTorStatus.CONNECTED else RenTorStatus.ERROR,
                         currentExitIp = null,
                         isTorVerified = false
                     )
                 }
-                onResult(true, "Ren-Tor identity renewed successfully. New circuits established.")
+                onResult(true, "Ren-Tor identity renewed successfully. Reload tabs to use the new exit IP.")
             } else {
                 appendLog(RenTorLogEntry.LogLevel.WARN, "Ren-Tor: Failed to renew identity")
-                _state.update { it.copy(status = RenTorStatus.CONNECTED) }
+                _state.update {
+                    it.copy(status = if (torProcess?.isAlive != false) RenTorStatus.CONNECTED else RenTorStatus.ERROR)
+                }
                 onResult(false, "Failed to send NEWNYM signal to Ren-Tor daemon.")
             }
         }
@@ -414,43 +511,61 @@ object RenTorEngine {
      */
     fun setExitCountry(countryCode: String?, strict: Boolean = true, onResult: ((Boolean) -> Unit)? = null) {
         engineScope.launch {
-            val ctrl = controller ?: RenTorController(port = _state.value.controlPort).also { controller = it }
-            val codes = if (countryCode.isNullOrBlank()) emptyList() else listOf(countryCode.trim().lowercase())
+            val normalized = if (countryCode.isNullOrBlank()) {
+                null
+            } else {
+                RenTorConfig.normalizeExitCountry(countryCode) ?: run {
+                    onResult?.invoke(false)
+                    return@launch
+                }
+            }
+            val cookie = activeCookieFile
+            if (controller == null && cookie == null) {
+                onResult?.invoke(false)
+                return@launch
+            }
+            val ctrl = controller ?: RenTorController(
+                port = _state.value.controlPort,
+                cookieAuthFile = cookie
+            ).also { controller = it }
+            val codes = if (normalized == null) emptyList() else listOf(normalized)
             val ok = ctrl.setExitNodes(codes, strict)
             if (ok) {
-                _state.update { it.copy(exitCountry = countryCode) }
-                appendLog(RenTorLogEntry.LogLevel.INFO, "Ren-Tor Exit country set to: ${countryCode ?: "Any"}")
+                _state.update { it.copy(exitCountry = normalized) }
+                appendLog(RenTorLogEntry.LogLevel.INFO, "Ren-Tor Exit country set to: ${normalized ?: "Any"}")
             }
             onResult?.invoke(ok)
         }
     }
 
     /**
-     * Stops the Ren-Tor daemon and cancels background monitors.
+     * Stops the Ren-Tor daemon and cancels background monitors cleanly.
      */
-    fun stop(context: Context) {
+    fun stop(context: Context, onStopped: (() -> Unit)? = null) {
+        _state.update { it.copy(status = RenTorStatus.STOPPING) }
         monitorJob?.cancel()
         streamJob?.cancel()
         statsJob?.cancel()
-        isStarting = false
+        monitorJob = null
+        streamJob = null
+        statsJob = null
+        isStarting.set(false)
 
         val ctrl = controller
         controller = null
         val proc = torProcess
         torProcess = null
+        activeCookieFile = null
 
         engineScope.launch(Dispatchers.IO) {
             try {
                 ctrl?.signalShutdown()
             } catch (_: Exception) {}
             ctrl?.close()
-
-            try {
-                proc?.destroy()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && proc?.isAlive == true) {
-                    proc.destroyForcibly()
-                }
-            } catch (_: Exception) {}
+            terminateProcess(proc)
+            withContext(Dispatchers.Main) {
+                onStopped?.invoke()
+            }
         }
 
         _state.update {
@@ -467,26 +582,27 @@ object RenTorEngine {
     }
 
     /**
-     * Verifies routing by querying check.torproject.org through the Ren-Tor SOCKS proxy.
+     * Verifies routing by querying check.torproject.org strictly over SOCKS5h (zero local DNS leak).
      */
     fun verifyConnection(
         host: String = "127.0.0.1",
         port: Int = 9050,
         onResult: (isTor: Boolean, ip: String?, message: String) -> Unit
     ) {
+        val effectivePort = if (port in 1..65535) port else _state.value.socksPort
         engineScope.launch(Dispatchers.IO) {
-            var conn: HttpURLConnection? = null
             try {
-                val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress(host, port))
-                val url = URL("https://check.torproject.org/api/ip")
-                conn = url.openConnection(proxy) as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.requestMethod = "GET"
-                conn.setRequestProperty("User-Agent", "RenTorBrowser/1.0")
+                val (statusCode, body) = RenTorHttpClient.fetchText(
+                    url = VERIFY_URL,
+                    proxyHost = host,
+                    proxyPort = effectivePort,
+                    headers = mapOf("User-Agent" to "RenTorBrowser/1.0"),
+                    maxBytes = VERIFY_MAX_BYTES,
+                    connectTimeoutMs = 10000,
+                    readTimeoutMs = 12000
+                )
 
-                if (conn.responseCode in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                if (statusCode in 200..299) {
                     val json = JSONObject(body)
                     val isTor = json.optBoolean("IsTor", false)
                     val ip = json.optString("IP", "Unknown")
@@ -499,19 +615,21 @@ object RenTorEngine {
                     }
 
                     withContext(Dispatchers.Main) {
-                        onResult(isTor, ip, if (isTor) "Connected via Ren-Tor Exit Node" else "Connected via proxy (Not recognized as Tor exit)")
+                        onResult(
+                            isTor,
+                            ip,
+                            if (isTor) "Connected via Ren-Tor Exit Node" else "Connected via proxy (Not recognized as Tor exit)"
+                        )
                     }
                 } else {
                     withContext(Dispatchers.Main) {
-                        onResult(false, null, "HTTP ${conn.responseCode} while checking Ren-Tor status")
+                        onResult(false, null, "HTTP $statusCode while checking Ren-Tor status")
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    onResult(false, null, "Ren-Tor verification failed: ${e.localizedMessage}")
+                    onResult(false, null, "Ren-Tor verification failed: ${e.localizedMessage ?: "Connection error"}")
                 }
-            } finally {
-                conn?.disconnect()
             }
         }
     }

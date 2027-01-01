@@ -125,14 +125,9 @@ class TextSelectionActionModeCallback(
 
     private fun cleanJsString(raw: String?): String {
         if (raw.isNullOrBlank() || raw == "null" || raw == "\"\"") return ""
-        var s = raw.trim()
-        if (s.startsWith("\"") && s.endsWith("\"") && s.length >= 2) {
-            s = s.substring(1, s.length - 1)
-        }
-        return s.replace("\\n", "\n")
-            .replace("\\r", "\r")
-            .replace("\\t", "\t")
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
+        return runCatching {
+            val value = org.json.JSONTokener(raw).nextValue()
+            value as? String ?: ""
+        }.getOrDefault("")
     }
 }
